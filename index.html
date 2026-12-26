@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>mine — 地雷ワード回避ゲーム</title>
+  <link rel="stylesheet" href="css/style.css?v=20261227_mine_v1">
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+</head>
+<body>
+  <div id="app">
+    <!-- 警告テープトップアクセント -->
+    <div class="hazard-tape-bar" aria-hidden="true"></div>
+
+    <!-- Header -->
+    <header class="app-header">
+      <div class="logo-group">
+        <span class="logo-icon">💣</span>
+        <div class="logo-text-wrap">
+          <h1 class="app-title">mine</h1>
+          <span class="app-subtitle">地雷ワード回避ゲーム</span>
+        </div>
+      </div>
+      <div class="header-right">
+        <div id="connection-indicator" class="connection-badge">
+          <span class="status-dot"></span>
+          <span id="connection-status-text">未接続</span>
+        </div>
+        <button id="btn-leave-room" class="btn btn-outline-danger btn-header-leave" type="button" style="display: none;">
+          🚪 退出
+        </button>
+      </div>
+    </header>
+
+    <!-- SCREEN 1: CONNECTING (初期・ルーム接続) -->
+    <main id="screen-connecting" class="screen active">
+      <div class="card hero-intro-card">
+        <div class="hero-badge">⚠️ P2P オンライン心理戦パーティー</div>
+        <h2 class="hero-title">地雷を避けて、<span class="text-fav">好きなワード</span>を射抜け！</h2>
+        <p class="hero-desc">
+          主役が仕掛けた<strong>💣 地雷ワード（個数非公開）</strong>を踏めば即爆発！
+          自信があるなら<strong>🔥 好きな奴倍率ボタン</strong>で一発逆転を狙え！（外すと大惨事…）
+        </p>
+        <div class="rule-quick-grid">
+          <div class="rule-pill"><span>💖 好き</span><strong>+20 / 🔥+50</strong></div>
+          <div class="rule-pill"><span>⚪ 普通</span><strong>+10 / 🔥0(空振り)</strong></div>
+          <div class="rule-pill rule-pill-danger"><span>💣 地雷</span><strong>-20 / 🔥-60</strong></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="connect-tabs">
+          <button id="tab-btn-guest" class="connect-tab-btn active" type="button">ゲストとして参加</button>
+          <button id="tab-btn-host" class="connect-tab-btn" type="button">ホストとして部屋を作る</button>
+        </div>
+
+        <!-- ゲスト接続フォーム -->
+        <div id="panel-guest-connect">
+          <div class="form-group">
+            <label for="input-player-name">あなたの名前</label>
+            <input type="text" id="input-player-name" placeholder="例: たろう" maxlength="15" autofocus autocomplete="name">
+          </div>
+          <div class="form-group">
+            <label for="input-host-id">ホストのルームID (Peer ID)</label>
+            <input type="text" id="input-host-id" placeholder="招待リンクを開くか、IDを入力" autocomplete="off">
+            <p class="hint-text">招待リンクから開いた場合は自動的に入力されます。</p>
+          </div>
+          <button id="btn-join-room" class="btn btn-primary btn-block btn-lg" type="button">
+            🎮 ルームに参加する
+          </button>
+        </div>
+
+        <!-- ホスト作成フォーム -->
+        <div id="panel-host-create" style="display: none;">
+          <div class="form-group">
+            <label for="input-host-name">あなたの名前 (ホスト)</label>
+            <input type="text" id="input-host-name" placeholder="例: ホスト" value="ホスト" maxlength="15">
+          </div>
+          <button id="btn-create-room" class="btn btn-primary btn-block btn-lg" type="button">
+            👑 ルームを開設する
+          </button>
+
+          <div id="host-room-info" style="display: none; margin-top: 16px;">
+            <label>参加用招待リンク</label>
+            <div class="invite-box">
+              <span id="invite-link-text" class="invite-url">生成中...</span>
+              <button id="btn-copy-invite" class="btn btn-secondary" type="button" title="URLをコピー">📋 コピー</button>
+            </div>
+            <p class="hint-text">このURLを参加者に共有してください。人数無制限で参加できます。</p>
+            <button id="btn-host-enter-lobby" class="btn btn-success btn-block" style="margin-top: 12px;" type="button">
+              ロビーへ進む ➔
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- SCREEN 2: LOBBY (お題エントリー & 待機) -->
+    <main id="screen-lobby" class="screen">
+      <!-- 参加者情報バー -->
+      <div class="card">
+        <div class="card-title">
+          <span>👥 参加プレイヤー一覧 (<span id="player-count">1</span>人)</span>
+          <span id="lobby-ready-summary" class="badge badge-info">全員Readyで開始</span>
+        </div>
+        <div id="lobby-player-list" class="player-list"></div>
+      </div>
+
+      <!-- お題作成 & Readyカード -->
+      <div class="card lobby-theme-card">
+        <div class="card-title-row">
+          <div class="card-title" style="margin-bottom: 0;">📝 あなたのお題と選択肢を設定</div>
+          <label class="checkbox-label skip-theme-compact-label" title="自分でお題を決めず、誰かのお題やプリセットをランダム選出します">
+            <input type="checkbox" id="checkbox-skip-theme">
+            <span>お題をスキップ</span>
+          </label>
+        </div>
+        <p class="hint-text" style="margin-top: 4px; margin-bottom: 14px;">
+          全員のお題がプールされ、各ラウンドでランダム選出されます。選択肢は3〜20個設定できます。
+        </p>
+
+        <div id="theme-inputs-container">
+          <!-- 1. お題タイトル -->
+          <div class="form-group theme-title-group" style="margin-bottom: 14px;">
+            <div class="field-header-row">
+              <label for="input-my-theme" class="field-main-label">お題タイトル</label>
+              <button type="button" id="btn-random-example" class="btn-text-link">🎲 他のデフォルトお題をセット</button>
+            </div>
+            <input type="text" id="input-my-theme" placeholder="例: カレーに入れるなら？" maxlength="50">
+          </div>
+
+          <!-- 2. アイテム選択肢 -->
+          <div class="form-group items-group" style="margin-bottom: 14px;">
+            <div class="field-header-row">
+              <label class="field-main-label">選択肢ワード <span class="items-count-badge">(3〜20個)</span></label>
+              <button type="button" id="btn-toggle-bulk-input" class="btn-text-link">📋 カンマや改行で一括入力</button>
+            </div>
+
+            <div id="bulk-input-container" class="bulk-input-panel" style="display: none;">
+              <textarea id="textarea-bulk-items" rows="2" placeholder="例: マグロ, サーモン, イクラ, ウニ, エビ, 玉子..."></textarea>
+              <div class="bulk-input-actions">
+                <span class="hint-text">カンマまたは改行で区切って入力</span>
+                <button type="button" id="btn-apply-bulk-items" class="btn btn-secondary btn-sm">⬇ 反映する</button>
+              </div>
+            </div>
+
+            <div id="item-inputs-list" class="item-inputs-list"></div>
+            <button id="btn-add-item-field" class="btn-add-item" type="button">
+              ＋ 選択肢を追加 (最大20個)
+            </button>
+          </div>
+
+          <!-- 3. 画像検索＆表示オプション -->
+          <div class="image-options-section" id="image-options-section">
+            <div class="image-options-header">
+              <div class="image-options-title">
+                <span class="image-options-icon">🎨</span>
+                <span class="image-options-heading">表示形式＆画像検索オプション</span>
+                <span class="badge-optional">任意</span>
+              </div>
+              <div class="mode-pill-group">
+                <label class="mode-pill-btn active" title="文字のみでシンプルにテンポよく遊ぶ">
+                  <input type="radio" name="theme-image-mode" value="text" checked>
+                  <span>📝 文字のみ</span>
+                </label>
+                <label class="mode-pill-btn" title="画像付きカードで遊ぶ">
+                  <input type="radio" name="theme-image-mode" value="image">
+                  <span>🖼️ 画像あり</span>
+                </label>
+              </div>
+            </div>
+
+            <p id="image-mode-desc-text" class="hint-text image-mode-desc-text">
+              通常モード: 選択肢がテキストカードで表示されます。（ゲーム中の🔍で画像検索可能）
+            </p>
+
+            <div class="image-search-prefix-row">
+              <div class="prefix-input-wrap">
+                <label for="input-search-prefix" class="prefix-label">🔍 画像検索プレフィックス (作品名・ジャンル等)</label>
+                <input type="text" id="input-search-prefix" placeholder="例: ポケモン、ドラゴンボール など (空欄OK)" maxlength="40">
+                <p id="prefix-hint-text" class="hint-text prefix-hint">
+                  アイテムの 🔍 を押したとき「プレフィックス ＋ アイテム名」で画像検索されます。
+                </p>
+              </div>
+              <div id="prefix-fetch-wrap" class="prefix-fetch-wrap image-mode-only" style="display: none;">
+                <button type="button" id="btn-fetch-all-images" class="btn btn-secondary btn-fetch-images">
+                  ⚡ Wikipediaから画像を一括取得
+                </button>
+              </div>
+            </div>
+
+            <div id="image-mode-item-hint" class="image-mode-guide-callout image-mode-only" style="display: none;">
+              💡 <strong>画像の変更・追加</strong>: 「⚡ 一括取得」のほか、各アイテム横の <strong>🔍</strong> でGoogle画像検索を開き、画像を枠に<strong>ドラッグ＆ドロップ</strong>（または枠をクリックしてURL入力）で自由に差し替えられます。
+            </div>
+          </div>
+        </div>
+
+        <button id="btn-toggle-ready" class="btn btn-ready btn-block btn-lg" style="margin-top: 16px;" type="button">
+          ✅ このお題でReady！
+        </button>
+      </div>
+
+      <!-- ホスト専用ゲーム開始操作パネル -->
+      <div class="start-action-card" id="host-game-controls" style="display: none;">
+        <button id="btn-start-game" class="btn btn-success btn-block btn-lg" type="button" disabled>
+          💣 全員Readyでゲームスタート！
+        </button>
+        <button id="btn-force-start-game" class="btn btn-outline-warning btn-block btn-sm" type="button" style="display: none; margin-top: 8px;">
+          ⚡ 未Readyのプレイヤーがいますが強制スタート
+        </button>
+        <p id="host-start-hint" class="hint-text" style="margin-top: 8px;">
+          全員がお題を入力してReadyになると開始できます。
+        </p>
+      </div>
+
+      <!-- ゲスト用待機メッセージ -->
+      <div class="start-action-card" id="guest-waiting-panel" style="display: none;">
+        <p style="color: var(--text-secondary); line-height: 1.6;">
+          ⏳ 全員がReadyになると、ホストがゲームを開始します。
+        </p>
+      </div>
+    </main>
+
+    <!-- SCREEN 3: PLAYING (主役設定 / 予想側選択フェーズ) -->
+    <main id="screen-playing" class="screen">
+      <div class="game-header">
+        <div class="round-info-bar">
+          <span id="playing-round-badge" class="round-counter-badge">ROUND 1 / 3</span>
+          <span id="playing-host-badge" class="round-host-badge">👑 主役: たろう</span>
+        </div>
+
+        <div class="theme-display-banner">
+          <div class="current-theme-label">今回のお題</div>
+          <div id="playing-theme-title" class="current-theme-title">カレーに入れるなら？</div>
+          <div class="theme-meta-group">
+            <div id="playing-theme-creator" class="current-theme-creator">💡 出題者: 運営</div>
+            <div id="playing-search-prefix-badge" class="current-theme-prefix-badge" style="display: none;">
+              <span class="prefix-badge-label">🔍 検索KW:</span>
+              <span id="playing-search-prefix-text" class="prefix-badge-text"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 役割案内バナー -->
+        <div id="playing-role-banner" class="role-action-banner role-host">
+          <div id="playing-role-main-text" class="role-main-text">あなたが主役です！地雷と好きなワードを仕込んでください！</div>
+          <div id="playing-role-sub-text" class="role-sub-text">地雷は1個以上必須（全部地雷はNG）。好きは0個でもOK！個数は相手に非公開です。</div>
+        </div>
+      </div>
+
+      <!-- 【主役専用】地雷・好き設定パネル -->
+      <section id="host-setup-panel" class="card" style="display: none;">
+        <div class="host-counts-bar">
+          <div class="count-chip count-mine">💣 地雷: <strong id="host-mine-count">0</strong>個</div>
+          <div class="count-chip count-fav">💖 好き: <strong id="host-fav-count">0</strong>個</div>
+          <div class="count-chip count-normal">⚪ 普通: <strong id="host-normal-count">0</strong>個</div>
+        </div>
+        <p id="host-validation-hint" class="host-validation-hint">
+          ⚠️ 地雷ワード（💣）を最低1個設定してください（すべて地雷は不可）。
+        </p>
+        <div id="host-word-grid" class="word-selection-grid"></div>
+      </section>
+
+      <!-- 【予想側専用】倍率ボタン & ワード1択選択パネル -->
+      <section id="guesser-pick-panel" class="card" style="display: none;">
+        <!-- 🔥 好きな奴倍率ボタン -->
+        <div id="boost-control-panel" class="boost-control-panel">
+          <button id="btn-boost-toggle" class="btn-boost-toggle" type="button" aria-pressed="false">
+            <span class="boost-icon">🔥</span>
+            <span class="boost-texts">
+              <span class="boost-title">好きな奴倍率ボタン：<strong id="boost-state-label">OFF (通常モード)</strong></span>
+              <span class="boost-sub" id="boost-sub-label">押してからワードを選ぶとハイリスク・ハイリターン！</span>
+            </span>
+          </button>
+          <div class="boost-payout-bar" id="boost-payout-bar">
+            <span class="payout-fav">💖好き: <strong id="payout-fav-val">+20</strong></span>
+            <span class="payout-normal">⚪普通: <strong id="payout-normal-val">+10</strong></span>
+            <span class="payout-mine">💣地雷: <strong id="payout-mine-val">-20</strong></span>
+          </div>
+        </div>
+
+        <div class="guesser-pick-guide">
+          🎯 地雷を避けてワードを<strong>1つだけ</strong>選んでください（地雷の数は秘密です！）
+        </div>
+        <div id="guesser-word-grid" class="word-selection-grid"></div>
+      </section>
+
+      <!-- 決定・送信コントロール -->
+      <div class="submit-control-card" id="submit-control-card">
+        <div id="submit-status-msg" class="submit-status-banner">
+          送信完了！ 他のプレイヤーの選択を待っています...
+        </div>
+        <button id="btn-submit-action" class="btn btn-primary btn-block btn-lg" type="button" disabled>
+          ✅ この内容で決定して送信
+        </button>
+        <button id="btn-edit-again-action" class="btn btn-secondary btn-block" type="button" style="display: none; margin-top: 10px;">
+          ↩ 再編集する (ロック解除)
+        </button>
+        <div id="submit-guide-hint" class="submit-guide-text">
+          選択を完了すると送信できます。
+        </div>
+      </div>
+
+      <!-- 全員の提出状況パネル -->
+      <div class="submission-status-card" id="submission-status-card">
+        <div class="submission-status-header">
+          <span class="submission-status-title">👥 全員の提出状況</span>
+          <span id="submission-count-badge" class="submission-count-badge">0 / 0 人 提出完了</span>
+        </div>
+        <div id="submission-players-list" class="submission-players-list"></div>
+
+        <!-- ホスト専用便利機能 -->
+        <div id="host-playing-controls" class="host-playing-controls" style="display: none;">
+          <div class="host-controls-divider"></div>
+          <div class="host-controls-header">
+            <span class="host-controls-badge">👑 ホスト管理操作</span>
+            <span class="hint-text">切断や長考で止まった際に強制進行できます</span>
+          </div>
+          <div class="host-controls-btns">
+            <button id="btn-force-reveal" class="btn btn-warning btn-block" type="button">
+              ⏩ 未提出者を待たずにオープンへ進む
+            </button>
+            <button id="btn-force-skip-round" class="btn btn-outline-danger btn-block btn-sm" type="button">
+              ⏭️ このラウンドをスキップして次へ
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- SCREEN 4: REVEAL (ドラマチック段階オープンフェーズ) -->
+    <main id="screen-reveal" class="screen">
+      <div id="reveal-flash-overlay" class="reveal-flash-overlay"></div>
+
+      <div id="reveal-stage-container" class="reveal-stage-container">
+        <div class="reveal-header-card">
+          <div class="reveal-header-topbar">
+            <span id="reveal-round-badge" class="round-counter-badge">ROUND 1 / 3</span>
+          </div>
+
+          <div class="reveal-host-hero">
+            <div class="reveal-host-avatar">💣</div>
+            <div class="reveal-host-info">
+              <div class="reveal-host-tag">地雷＆好き 公開タイム</div>
+              <h2 id="reveal-host-name-title" class="reveal-host-name">主役 さんの判定</h2>
+            </div>
+          </div>
+
+          <div class="reveal-theme-box">
+            <span class="reveal-theme-label">お題:</span>
+            <span id="reveal-theme-title" class="reveal-theme-title">お題タイトル</span>
+          </div>
+
+          <div id="reveal-announcer-banner" class="reveal-announcer-banner waiting-step">
+            <span id="reveal-announcer-icon" class="announcer-icon">🥁</span>
+            <span id="reveal-announcer-text" class="announcer-text">カードをめくって正体を暴きましょう！</span>
+          </div>
+        </div>
+
+        <!-- カードボード -->
+        <div class="reveal-board-card">
+          <div id="reveal-word-grid" class="reveal-word-grid"></div>
+        </div>
+
+        <!-- 進行コントロールバー (主役・ホスト用) -->
+        <div id="reveal-host-controls" class="reveal-controls-card">
+          <div id="reveal-host-notice" class="reveal-host-notice" style="display: none;">
+            <span class="notice-icon">💡</span>
+            <span class="notice-text">
+              現在は <strong id="reveal-notice-hostname">主役</strong> さんの発表中ですが、<strong>あなたはホストなので強制進行できます</strong>。
+            </span>
+          </div>
+          <div class="reveal-controls-header">
+            <span class="reveal-operator-badge">👑 主役・ホスト進行</span>
+            <span class="reveal-pick-guide">好きなカードをクリック、または下のボタンでめくれます</span>
+          </div>
+          <div class="reveal-controls-bottom">
+            <div class="reveal-controls-left">
+              <button id="btn-reveal-next" class="btn btn-primary btn-reveal-action" type="button">
+                ▶ 次のカードをめくる
+              </button>
+            </div>
+            <div class="reveal-controls-right">
+              <button id="btn-reveal-skip" class="btn btn-outline-secondary btn-sm" type="button">
+                ⏩ すべて一括オープン
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ゲスト用待機メッセージバー -->
+        <div id="reveal-guest-controls" class="reveal-guest-bar" style="display: none;">
+          <div class="guest-waiting-text">
+            <span>⏳ 主役がカードをめくっています...（めくると同時に結果が表示されます）</span>
+          </div>
+        </div>
+
+        <!-- 完了後の進むボタン -->
+        <div id="reveal-finished-action-card" class="reveal-finished-card" style="display: none;">
+          <div class="finished-announcement">
+            <div class="finished-icon">🎉</div>
+            <div class="finished-text">すべてのワードがオープンしました！</div>
+          </div>
+          <button id="btn-reveal-go-result" class="btn btn-success btn-block btn-lg btn-pulse" type="button">
+            📊 ラウンド結果を見る ➔
+          </button>
+        </div>
+      </div>
+
+      <canvas id="reveal-confetti-canvas" class="reveal-confetti-canvas"></canvas>
+    </main>
+
+    <!-- SCREEN 5: RESULT (ラウンド結果画面) -->
+    <main id="screen-result" class="screen">
+      <div class="result-section">
+        <div class="winner-banner">
+          <div class="winner-trophy">💣</div>
+          <div id="result-round-title" class="winner-title">Round 1 結果発表！</div>
+          <p id="result-round-subtitle" class="hint-text" style="color: #fef3c7; margin-top: 4px;">
+            主役: たろう / お題: カレーに入れるなら？
+          </p>
+        </div>
+
+        <!-- 今ラウンドのスコア変動 -->
+        <div class="card">
+          <div class="card-title">📊 今回のスコア＆選択結果</div>
+          <div id="round-scores-container" class="score-rankings-list"></div>
+        </div>
+
+        <!-- 全選択肢の正体まとめ -->
+        <div class="card">
+          <div class="card-title">🗺️ 全ワードの正体まとめ</div>
+          <div id="result-breakdown-grid" class="reveal-word-grid"></div>
+        </div>
+
+        <!-- ホスト専用進行ボタン -->
+        <div id="result-host-controls" style="display: none;">
+          <button id="btn-next-action" class="btn btn-success btn-block btn-lg" type="button">
+            次のラウンドへ進む ➔
+          </button>
+        </div>
+        <div id="result-guest-waiting" style="display: none; text-align: center; color: var(--text-secondary); padding: 12px;">
+          ホストが次のラウンドを開始するのをお待ちください...
+        </div>
+      </div>
+    </main>
+
+    <!-- SCREEN 6: FINAL REVEAL (最終総合順位 & 特別賞発表) -->
+    <main id="screen-final-reveal" class="screen">
+      <div class="reveal-stage-container final-reveal-container">
+        <div class="reveal-header-card final-header-card">
+          <div class="reveal-header-topbar">
+            <span class="round-counter-badge final-badge">🏆 FINAL STANDINGS</span>
+          </div>
+
+          <div class="reveal-host-hero">
+            <div class="reveal-host-avatar final-trophy-avatar">🏆</div>
+            <div class="reveal-host-info">
+              <div class="reveal-host-tag">総合結果発表</div>
+              <h2 class="reveal-host-name">最終総合ランキング発表</h2>
+            </div>
+          </div>
+
+          <div class="reveal-theme-box final-meta-box">
+            <span class="reveal-theme-label">セッション結果:</span>
+            <span id="final-reveal-total-rounds" class="reveal-theme-title">全ラウンド終了</span>
+            <span class="reveal-rule-badge">完全決着</span>
+          </div>
+
+          <div id="final-reveal-announcer-banner" class="reveal-announcer-banner waiting-step">
+            <span id="final-reveal-announcer-icon" class="announcer-icon">🥁</span>
+            <span id="final-reveal-announcer-text" class="announcer-text">最下位から順番に最終順位を発表します！</span>
+          </div>
+        </div>
+
+        <div class="reveal-board-card final-standings-card">
+          <div id="final-standings-list" class="final-standings-list"></div>
+        </div>
+
+        <!-- 特別賞セクション (全順位発表後に表示) -->
+        <div id="final-awards-section" class="card final-awards-card" style="display: none;">
+          <div class="card-title">🏅 セッション特別賞</div>
+          <div id="final-awards-grid" class="final-awards-grid"></div>
+        </div>
+
+        <!-- ホスト用コントロール -->
+        <div id="final-reveal-host-controls" class="reveal-controls-card">
+          <div class="reveal-controls-header">
+            <span class="reveal-operator-badge">👑 ホスト進行</span>
+            <span class="reveal-pick-guide">好きな順位を選んで発表するか、「次の順位を発表」で進行できます</span>
+          </div>
+          <div class="final-rank-pickers" id="final-rank-pickers"></div>
+          <div class="reveal-controls-bottom">
+            <div class="reveal-controls-left">
+              <button id="btn-final-reveal-next" class="btn btn-primary btn-reveal-action" type="button">
+                ▶ 次の順位を発表
+              </button>
+            </div>
+            <div class="reveal-controls-right">
+              <button id="btn-final-reveal-skip" class="btn btn-outline-secondary btn-sm" type="button">
+                ⏩ 一括で全員発表
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ゲスト用待機 -->
+        <div id="final-reveal-guest-controls" class="reveal-guest-bar" style="display: none;">
+          <div class="guest-waiting-text">
+            <span>⏳ ホストが最終順位を発表しています...（発表と同時にオープンします）</span>
+          </div>
+        </div>
+
+        <!-- 全発表完了 -->
+        <div id="final-reveal-finished-card" class="reveal-finished-card" style="display: none;">
+          <div class="finished-announcement">
+            <div class="finished-icon">👑</div>
+            <div class="finished-text" id="final-reveal-winner-text">総合優勝者が決定しました！</div>
+          </div>
+          <button id="btn-final-back-lobby" class="btn btn-success btn-block btn-lg btn-pulse" type="button">
+            🏁 セッション終了 (ロビーへ戻る) ➔
+          </button>
+        </div>
+      </div>
+
+      <canvas id="final-confetti-canvas" class="reveal-confetti-canvas"></canvas>
+    </main>
+  </div>
+
+  <!-- トースト通知コンテナ -->
+  <div id="toast-container"></div>
+
+  <script type="module" src="js/app.js?v=20261227_mine_v1"></script>
+</body>
+</html>
