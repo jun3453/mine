@@ -4,8 +4,7 @@
 
 export const WORD_ROLES = {
   NORMAL: 'normal',
-  MINE: 'mine',
-  FAVORITE: 'favorite'
+  MINE: 'mine'
 };
 
 export const GAME_MODES = {
@@ -15,18 +14,9 @@ export const GAME_MODES = {
 };
 
 export const SCORING_RULES_BY_MODE = {
-  [GAME_MODES.SURVIVAL]: {
-    normal: { favorite: 20, normal: 10, mine: -20 },
-    boost: { favorite: 50, normal: 0, mine: -60 }
-  },
-  [GAME_MODES.QUICK]: {
-    normal: { favorite: 20, normal: 10, mine: -20 },
-    boost: { favorite: 50, normal: 0, mine: -60 }
-  },
-  [GAME_MODES.HUNTER]: {
-    normal: { mine: 30, normal: 0, favorite: -20 },
-    boost: { mine: 60, normal: -10, favorite: -60 }
-  }
+  [GAME_MODES.SURVIVAL]: { normal: 10, mine: -20 },
+  [GAME_MODES.QUICK]: { normal: 10, mine: -20 },
+  [GAME_MODES.HUNTER]: { mine: 20, normal: 0 }
 };
 
 export const GAME_MODE_META = {
@@ -35,30 +25,21 @@ export const GAME_MODE_META = {
     icon: '💣',
     name: 'サバイバル（デフォルト）',
     shortName: '💣 サバイバル',
-    description: '選ばれたワードだけ開く！地雷が出なければ同じお題で続行し、地雷だけ残れば完全クリア！',
-    boostButtonTitle: '好きな奴倍率ボタン',
-    boostOffSub: '押してからワードを選ぶと「好き」が +50点に！',
-    boostOnSub: '好きなワードで +50点！ ただし普通は0点、地雷は -60点の大惨事！！'
+    description: '選ばれたワードだけ開く！地雷が出なければ同じお題で続行し、地雷だけ残れば完全クリア！'
   },
   [GAME_MODES.QUICK]: {
     id: GAME_MODES.QUICK,
     icon: '⚡',
     name: '高速モード',
     shortName: '⚡ 高速モード',
-    description: '1ターン一本勝負！全員1回だけ選んで提出し、全カードを一気にめくって即決着！',
-    boostButtonTitle: '好きな奴倍率ボタン',
-    boostOffSub: '押してからワードを選ぶと「好き」が +50点に！',
-    boostOnSub: '好きなワードで +50点！ ただし普通は0点、地雷は -60点の大惨事！！'
+    description: '1ターン一本勝負！全員1回だけ選んで提出し、全カードを一気にめくって即決着！'
   },
   [GAME_MODES.HUNTER]: {
     id: GAME_MODES.HUNTER,
     icon: '🎯',
     name: '地雷当てモード',
     shortName: '🎯 地雷当て',
-    description: '逆転1ターン勝負！主役の「💣 地雷」を当てると高得点！逆に「💖 好き」を選ぶと大減点！',
-    boostButtonTitle: '地雷確定倍率ボタン',
-    boostOffSub: '押してからワードを選ぶと「地雷」的中で +60点に！',
-    boostOnSub: '地雷的中で +60点！ ただし普通は -10点、好きを踏むと -60点の逆大爆発！！'
+    description: '逆転1ターン勝負！主役の「💣 地雷」を当てると +20点！セーフはハズレ（0点）！'
   }
 };
 

@@ -228,7 +228,7 @@ body {
 
 .rule-quick-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 8px;
 }
 
@@ -1059,8 +1059,8 @@ textarea:disabled {
 
 .host-role-quick-btns {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
 }
 
 .btn-role-mini {
@@ -2332,4 +2332,64 @@ body.has-reaction-dock #app {
     opacity: 0;
     transform: translateY(-310px) scale(0.92);
   }
+}
+
+
+/* Mine Count Explicit Banner & Host Waiting Preview */
+.mine-count-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.22), rgba(250, 204, 21, 0.16));
+  border: 1.5px solid rgba(250, 204, 21, 0.65);
+  color: #fef08a;
+  font-weight: 900;
+  font-size: 0.98rem;
+  box-shadow: 0 0 16px rgba(239, 68, 68, 0.22);
+}
+
+.mine-count-banner-icon {
+  font-size: 1.25rem;
+}
+
+.mine-count-header-badge {
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid rgba(239, 68, 68, 0.6);
+  color: #fecaca;
+  font-weight: 900;
+  font-size: 0.8rem;
+  padding: 5px 11px;
+  border-radius: var(--radius-full);
+}
+
+.guesser-waiting-host-card {
+  text-align: center;
+  border-color: rgba(250, 204, 21, 0.4);
+}
+
+.guesser-waiting-host-title {
+  font-size: 1.04rem;
+  font-weight: 900;
+  color: var(--hazard-yellow);
+  margin-bottom: 6px;
+}
+
+.preview-word-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.preview-word-chip {
+  padding: 6px 12px;
+  border-radius: var(--radius-full);
+  background: var(--card-bg-elevated);
+  border: 1px solid var(--card-border);
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-secondary);
 }

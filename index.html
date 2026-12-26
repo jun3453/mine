@@ -36,16 +36,15 @@
     <main id="screen-connecting" class="screen active">
       <div class="card hero-intro-card">
         <div class="hero-badge">⚠️ P2P オンライン心理戦パーティー</div>
-        <h2 class="hero-title">地雷を避けて、<span class="text-fav">好きなワード</span>を射抜け！</h2>
+        <h2 class="hero-title">地雷を見極めろ！</h2>
         <p class="hero-desc">
-          主役が仕掛けた<strong>💣 地雷ワード（個数非公開）</strong>を避けろ！
+          主役が仕込んだ<strong>💣 地雷の数</strong>を手がかりに読み合え！
           選ばれたワードだけが開き、<strong>地雷がなければ同じお題で続行！</strong>
           地雷を踏むか、地雷だけが残るまで続くサバイバル心理戦！
         </p>
         <div class="rule-quick-grid">
-          <div class="rule-pill"><span>💖 好き</span><strong>+20 / 🔥+50</strong></div>
-          <div class="rule-pill"><span>⚪ 普通</span><strong>+10 / 🔥0(空振り)</strong></div>
-          <div class="rule-pill rule-pill-danger"><span>💣 地雷</span><strong>-20 / 🔥-60</strong></div>
+          <div class="rule-pill"><span>⚪ セーフ</span><strong>+10点</strong></div>
+          <div class="rule-pill rule-pill-danger"><span>💣 地雷</span><strong>-20点 (爆発)</strong></div>
         </div>
       </div>
 
@@ -134,9 +133,8 @@
           選ばれたワードだけ開く！地雷が出なければ同じお題で続行し、地雷だけ残れば完全クリア！
         </p>
         <div id="lobby-mode-payout-preview" class="lobby-mode-payout-preview">
-          <span>💖好き: +20 / 🔥+50</span>
-          <span>⚪普通: +10 / 🔥0</span>
-          <span>💣地雷: -20 / 🔥-60</span>
+          <span>⚪セーフ: +10点</span>
+          <span>💣地雷: -20点</span>
         </div>
       </div>
 
@@ -281,17 +279,33 @@
 
         <!-- 役割案内バナー -->
         <div id="playing-role-banner" class="role-action-banner role-host">
-          <div id="playing-role-main-text" class="role-main-text">あなたが主役です！地雷と好きなワードを仕込んでください！</div>
-          <div id="playing-role-sub-text" class="role-sub-text">地雷は1個以上必須（全部地雷はNG）。好きは0個でもOK！個数は相手に非公開です。</div>
+          <div id="playing-role-main-text" class="role-main-text">あなたが主役です！地雷ワードを仕込んでください！</div>
+          <div id="playing-role-sub-text" class="role-sub-text">地雷は1個以上必須（全部地雷はNG）。確定すると地雷の数だけ全員に公開されます！</div>
+        </div>
+
+        <!-- 明示される地雷数バナー（フェーズ2以降に表示） -->
+        <div id="playing-mine-count-banner" class="mine-count-banner" style="display: none;">
+          <span class="mine-count-banner-icon">💣</span>
+          <span id="playing-mine-count-text">地雷の数: 1 個（残り未公開 6 枚）</span>
         </div>
       </div>
 
-      <!-- 【主役専用】地雷・好き設定パネル -->
+      <!-- 【予想側待機中】主役が地雷数を決定中のプレビュー -->
+      <section id="guesser-waiting-host-panel" class="card guesser-waiting-host-card" style="display: none;">
+        <div class="guesser-waiting-host-title">
+          ⏳ <strong id="guesser-waiting-host-name">主役</strong> さんが地雷の数を決めています…
+        </div>
+        <p class="hint-text" style="margin-bottom: 10px;">
+          地雷の数が確定すると全員に公開され、ワードを選択できるようになります。
+        </p>
+        <div id="guesser-preview-word-list" class="preview-word-chips"></div>
+      </section>
+
+      <!-- 【主役専用】地雷設定パネル -->
       <section id="host-setup-panel" class="card" style="display: none;">
         <div class="host-counts-bar">
           <div class="count-chip count-mine">💣 地雷: <strong id="host-mine-count">0</strong>個</div>
-          <div class="count-chip count-fav">💖 好き: <strong id="host-fav-count">0</strong>個</div>
-          <div class="count-chip count-normal">⚪ 普通: <strong id="host-normal-count">0</strong>個</div>
+          <div class="count-chip count-normal">⚪ セーフ: <strong id="host-normal-count">0</strong>個</div>
         </div>
         <p id="host-validation-hint" class="host-validation-hint">
           ⚠️ 地雷ワード（💣）を最低1個設定してください（すべて地雷は不可）。
@@ -299,31 +313,15 @@
         <div id="host-word-grid" class="word-selection-grid"></div>
       </section>
 
-      <!-- 【予想側専用】倍率ボタン & ワード1択選択パネル -->
+      <!-- 【予想側専用】ワード1択選択パネル -->
       <section id="guesser-pick-panel" class="card" style="display: none;">
-        <!-- 🔥 好きな奴倍率ボタン -->
-        <div id="boost-control-panel" class="boost-control-panel">
-          <button id="btn-boost-toggle" class="btn-boost-toggle" type="button" aria-pressed="false">
-            <span class="boost-icon">🔥</span>
-            <span class="boost-texts">
-              <span class="boost-title">好きな奴倍率ボタン：<strong id="boost-state-label">OFF (通常モード)</strong></span>
-              <span class="boost-sub" id="boost-sub-label">押してからワードを選ぶとハイリスク・ハイリターン！</span>
-            </span>
-          </button>
-          <div class="boost-payout-bar" id="boost-payout-bar">
-            <span class="payout-fav">💖好き: <strong id="payout-fav-val">+20</strong></span>
-            <span class="payout-normal">⚪普通: <strong id="payout-normal-val">+10</strong></span>
-            <span class="payout-mine">💣地雷: <strong id="payout-mine-val">-20</strong></span>
-          </div>
-        </div>
-
         <div class="guesser-pick-guide">
-          🎯 地雷を避けてワードを<strong>1つだけ</strong>選んでください（地雷の数は秘密です！）
+          🎯 明示された地雷の数をヒントに、ワードを<strong>1つだけ</strong>選んでください！
         </div>
         <div id="guesser-word-grid" class="word-selection-grid"></div>
         <div class="guesser-comment-box">
           <label for="input-guesser-comment" class="guesser-comment-label">💬 一言コメント・フラグ発言 <span class="badge-optional">任意・30文字</span></label>
-          <input type="text" id="input-guesser-comment" maxlength="30" placeholder="例: これ地雷なわけない / +50点いただき！">
+          <input type="text" id="input-guesser-comment" maxlength="30" placeholder="例: これ地雷なわけない / 絶対セーフ！">
         </div>
       </section>
 
@@ -381,14 +379,15 @@
               <span id="reveal-round-badge" class="round-counter-badge">ROUND 1 / 3</span>
               <span id="reveal-turn-badge" class="turn-counter-badge">TURN 1</span>
               <span id="reveal-mode-badge" class="mode-counter-badge">💣 サバイバル</span>
+              <span id="reveal-mine-count-badge" class="mine-count-header-badge">💣 地雷: 1個</span>
             </div>
           </div>
 
           <div class="reveal-host-hero">
             <div class="reveal-host-avatar">💣</div>
             <div class="reveal-host-info">
-              <div class="reveal-host-tag">地雷＆好き 公開タイム</div>
-              <h2 id="reveal-host-name-title" class="reveal-host-name">主役 さんの判定</h2>
+              <div class="reveal-host-tag">地雷ワード 公開タイム</div>
+              <h2 id="reveal-host-name-title" class="reveal-host-name">主役 さんの地雷判定</h2>
             </div>
           </div>
 

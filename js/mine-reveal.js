@@ -1,8 +1,5 @@
 /**
- * ドラマチック段階オープン演出マネージャー (mine - マルチターン対応)
- * - 1ターンで「誰かが選んだカードだけ」をめくり対象にする
- * - 選ばれなかったカードは正体非公開のままロック維持
- * - 地雷が出たら即終了、地雷がなければ次ターンへ継続、地雷だけ残ったら完全クリア終了
+ * ドラマチック段階オープン演出マネージャー (mine - 2択シンプル版)
  */
 
 import { WORD_ROLES, GAME_MODES } from './config.js';
@@ -35,7 +32,7 @@ export class MineRevealManager {
     this.turnNumber = 1;
     this.gameMode = GAME_MODES.SURVIVAL;
     this.remainingUnopenedCount = 0;
-    this.endReason = null; // 'mine_hit' | 'only_mines_left' | 'solo_end' | 'quick_end' | 'hunter_end' | null
+    this.endReason = null;
 
     // DOM要素
     this.stageEl = null;
@@ -167,9 +164,7 @@ export class MineRevealManager {
       if (item.status === 'already_opened') {
         card.className = `reveal-word-card is-revealed is-already-opened role-${item.role}`;
         statusBadge.className = `reveal-card-status status-${item.role}`;
-        statusBadge.textContent =
-          item.role === WORD_ROLES.FAVORITE ? '💖 公開済 (好き)' :
-          item.role === WORD_ROLES.MINE ? '💣 公開済 (地雷)' : '✅ 公開済 (普通)';
+        statusBadge.textContent = item.role === WORD_ROLES.MINE ? '💣 公開済 (地雷)' : '✅ 公開済 (セーフ)';
       } else if (item.status === 'picked_this_turn') {
         card.className = 'reveal-word-card is-hidden is-picked-target';
         statusBadge.className = 'reveal-card-status status-picked-target';
@@ -229,9 +224,9 @@ export class MineRevealManager {
           entry.className = 'picker-entry';
 
           const chip = document.createElement('span');
-          chip.className = `picker-chip ${p.isBoost ? 'picker-chip-boost' : 'picker-chip-normal'}`;
+          chip.className = 'picker-chip picker-chip-normal';
           chip.dataset.peerId = p.peerId;
-          chip.textContent = p.isBoost ? `🔥 ${p.playerName} (倍率ON)` : `👤 ${p.playerName}`;
+          chip.textContent = `👤 ${p.playerName}`;
           entry.appendChild(chip);
 
           if (p.comment) {
@@ -329,12 +324,9 @@ export class MineRevealManager {
     if (item.role === WORD_ROLES.MINE) {
       statusBadge.className = 'reveal-card-status status-mine';
       statusBadge.textContent = '💣 地雷ワード！';
-    } else if (item.role === WORD_ROLES.FAVORITE) {
-      statusBadge.className = 'reveal-card-status status-favorite';
-      statusBadge.textContent = '💖 好きなワード！';
     } else {
       statusBadge.className = 'reveal-card-status status-normal';
-      statusBadge.textContent = '⚪ 普通 (セーフ)';
+      statusBadge.textContent = '⚪ セーフ！';
     }
 
     if (item.pickers && item.pickers.length > 0) {
@@ -350,41 +342,17 @@ export class MineRevealManager {
         let label = '';
 
         if (isHunter) {
-          if (p.outcome === 'boost_mine') {
-            cls += 'result-boost-fav';
-            label = `🔥 ${p.playerName} ${sign}点！`;
-          } else if (p.outcome === 'normal_mine') {
+          if (item.role === WORD_ROLES.MINE) {
             cls += 'result-normal-safe';
             label = `🎯 ${p.playerName} ${sign}点`;
-          } else if (p.outcome === 'boost_favorite') {
-            cls += 'result-boost-mine';
-            label = `☠️ ${p.playerName} ${sign}点`;
-          } else if (p.outcome === 'normal_favorite') {
-            cls += 'result-normal-mine';
-            label = `💔 ${p.playerName} ${sign}点`;
-          } else if (p.outcome === 'boost_normal') {
-            cls += 'result-boost-miss';
-            label = `💨 ${p.playerName} ${sign}点`;
           } else {
             cls += 'result-boost-miss';
             label = `💨 ${p.playerName} 0点`;
           }
         } else {
-          if (p.outcome === 'boost_mine') {
-            cls += 'result-boost-mine';
-            label = `☠️ ${p.playerName} ${sign}点`;
-          } else if (p.outcome === 'normal_mine') {
+          if (item.role === WORD_ROLES.MINE) {
             cls += 'result-normal-mine';
             label = `💥 ${p.playerName} ${sign}点`;
-          } else if (p.outcome === 'boost_favorite') {
-            cls += 'result-boost-fav';
-            label = `🔥 ${p.playerName} ${sign}点！`;
-          } else if (p.outcome === 'normal_favorite') {
-            cls += 'result-normal-fav';
-            label = `💖 ${p.playerName} ${sign}点`;
-          } else if (p.outcome === 'boost_normal') {
-            cls += 'result-boost-miss';
-            label = `💨 ${p.playerName} 0点(空振り)`;
           } else {
             cls += 'result-normal-safe';
             label = `✅ ${p.playerName} ${sign}点`;
@@ -416,12 +384,13 @@ export class MineRevealManager {
 
   triggerCardEffects(item) {
     const hasPickers = item.pickers && item.pickers.length > 0;
-    if (!hasPickers) return;
-    const isHunter = this.gameMode === GAME_MODES.HUNTER;
-    const isDanger = isHunter ? item.role === WORD_ROLES.FAVORITE : item.role === WORD_ROLES.MINE;
-    const isJackpot = isHunter ? item.role === WORD_ROLES.MINE : item.role === WORD_ROLES.FAVORITE;
+    if (!hasPickers || item.role !== WORD_ROLES.MINE) return;
 
-    if (isDanger) {
+    if (this.gameMode === GAME_MODES.HUNTER) {
+      if (this.confetti) {
+        this.confetti.start(90, 2600);
+      }
+    } else {
       if (this.stageEl) {
         this.stageEl.classList.remove('shake-explosion');
         void this.stageEl.offsetWidth;
@@ -435,10 +404,6 @@ export class MineRevealManager {
       if (this.confetti) {
         this.confetti.burstExplosion(80, 1300);
       }
-    } else if (isJackpot) {
-      if (this.confetti) {
-        this.confetti.start(90, 2600);
-      }
     }
   }
 
@@ -446,7 +411,6 @@ export class MineRevealManager {
     if (!this.announcerBanner || !this.announcerText || !this.announcerIcon) return;
 
     const pickers = item.pickers || [];
-    const boostPickers = pickers.filter((p) => p.isBoost).map((p) => p.playerName);
     const allNames = pickers.map((p) => p.playerName).join('・');
     const isHunter = this.gameMode === GAME_MODES.HUNTER;
 
@@ -455,82 +419,43 @@ export class MineRevealManager {
         if (pickers.length > 0) {
           this.announcerBanner.className = 'reveal-announcer-banner all-finished';
           this.announcerIcon.textContent = '🎯';
-          this.announcerText.textContent = boostPickers.length > 0
-            ? `神スナイパー！！「${item.text}」は地雷！ 倍率ONの ${boostPickers.join('・')} が +60点獲得！！`
-            : `見事的中！！「${item.text}」は地雷！ ${allNames} が +30点獲得！`;
+          this.announcerText.textContent = `見事的中！！「${item.text}」は地雷！ ${allNames} が +20点獲得！`;
         } else {
           this.announcerBanner.className = 'reveal-announcer-banner waiting-step';
           this.announcerIcon.textContent = '💣';
           this.announcerText.textContent = `「${item.text}」は地雷でした！（誰も当てられず…）`;
         }
-      } else if (item.role === WORD_ROLES.FAVORITE) {
-        if (pickers.length > 0) {
-          this.announcerBanner.className = 'reveal-announcer-banner banner-mine-hit';
-          this.announcerIcon.textContent = '💔';
-          this.announcerText.textContent = boostPickers.length > 0
-            ? `逆大惨事！！「${item.text}」は好きなワード！ 倍率ONの ${boostPickers.join('・')} が -60点！！`
-            : `痛恨の逆地雷！！「${item.text}」は好きなワード！ ${allNames} が -20点！`;
-        } else {
-          this.announcerBanner.className = 'reveal-announcer-banner step-opened';
-          this.announcerIcon.textContent = '💖';
-          this.announcerText.textContent = `「${item.text}」は好きなワードでした！（全員回避！）`;
-        }
       } else {
         this.announcerBanner.className = 'reveal-announcer-banner banner-normal-miss';
         this.announcerIcon.textContent = '💨';
         this.announcerText.textContent = pickers.length > 0
-          ? `「${item.text}」は普通！ ${allNames} はハズレ！`
-          : `「${item.text}」は普通ワードでした。`;
-      }
-      if (item.reason) {
-        this.announcerText.textContent += `（主役の理由:「${item.reason}」）`;
-      }
-      return;
-    }
-
-    if (item.role === WORD_ROLES.MINE) {
-      if (pickers.length > 0) {
-        this.announcerBanner.className = 'reveal-announcer-banner banner-mine-hit';
-        this.announcerIcon.textContent = '💥';
-        if (boostPickers.length > 0) {
-          this.announcerText.textContent = `大惨事！！「${item.text}」は地雷！ 倍率ONの ${boostPickers.join('・')} が -60点の大爆発！！`;
-        } else {
-          this.announcerText.textContent = `ドカーン！！「${item.text}」は地雷！ ${allNames} が爆発 (-20点)！！`;
-        }
-      } else {
-        this.announcerBanner.className = 'reveal-announcer-banner banner-mine-safe';
-        this.announcerIcon.textContent = '💣';
-        this.announcerText.textContent = `「${item.text}」は地雷でした！ 全員見事に回避！`;
-      }
-    } else if (item.role === WORD_ROLES.FAVORITE) {
-      if (pickers.length > 0) {
-        this.announcerBanner.className = 'reveal-announcer-banner banner-fav-hit';
-        this.announcerIcon.textContent = '💖';
-        if (boostPickers.length > 0) {
-          this.announcerText.textContent = `神読み炸裂！！「${item.text}」は好きなワード！ ${boostPickers.join('・')} が倍率ONで +50点！！`;
-        } else {
-          this.announcerText.textContent = `ナイス！「${item.text}」は好きなワード！ ${allNames} が +20点獲得！`;
-        }
-      } else {
-        this.announcerBanner.className = 'reveal-announcer-banner waiting-step';
-        this.announcerIcon.textContent = '💖';
-        this.announcerText.textContent = `「${item.text}」は好きなワードでした！（誰も選ばず…）`;
+          ? `「${item.text}」はセーフ！ ${allNames} はハズレ (0点)！`
+          : `「${item.text}」はセーフでした。`;
       }
     } else {
-      if (boostPickers.length > 0) {
-        this.announcerBanner.className = 'reveal-announcer-banner banner-normal-miss';
-        this.announcerIcon.textContent = '💨';
-        this.announcerText.textContent = `「${item.text}」は普通！ 倍率ONの ${boostPickers.join('・')} は痛恨の空振り 0点！`;
-      } else if (pickers.length > 0) {
-        this.announcerBanner.className = 'reveal-announcer-banner step-opened';
-        this.announcerIcon.textContent = '✅';
-        this.announcerText.textContent = `「${item.text}」は普通（セーフ）！ ${allNames} が +10点獲得！`;
+      if (item.role === WORD_ROLES.MINE) {
+        if (pickers.length > 0) {
+          this.announcerBanner.className = 'reveal-announcer-banner banner-mine-hit';
+          this.announcerIcon.textContent = '💥';
+          this.announcerText.textContent = `ドカーン！！「${item.text}」は地雷！ ${allNames} が爆発 (-20点)！！`;
+        } else {
+          this.announcerBanner.className = 'reveal-announcer-banner banner-mine-safe';
+          this.announcerIcon.textContent = '💣';
+          this.announcerText.textContent = `「${item.text}」は地雷でした！ 全員見事に回避！`;
+        }
       } else {
-        this.announcerBanner.className = 'reveal-announcer-banner step-opened';
-        this.announcerIcon.textContent = '⚪';
-        this.announcerText.textContent = `「${item.text}」は普通ワードでした。`;
+        if (pickers.length > 0) {
+          this.announcerBanner.className = 'reveal-announcer-banner step-opened';
+          this.announcerIcon.textContent = '✅';
+          this.announcerText.textContent = `「${item.text}」はセーフ！ ${allNames} が +10点獲得！`;
+        } else {
+          this.announcerBanner.className = 'reveal-announcer-banner step-opened';
+          this.announcerIcon.textContent = '⚪';
+          this.announcerText.textContent = `「${item.text}」はセーフでした。`;
+        }
       }
     }
+
     if (item.reason) {
       this.announcerText.textContent += `（主役の理由:「${item.reason}」）`;
     }
@@ -538,6 +463,7 @@ export class MineRevealManager {
 
   revealAll() {
     let anyMine = false;
+    let anyMineWithPickers = false;
     this.orderedSteps.forEach((idx) => {
       if (!this.revealedTargetIndices.has(idx)) {
         this.revealedTargetIndices.add(idx);
@@ -545,12 +471,17 @@ export class MineRevealManager {
         const els = this.cardElements[idx];
         if (item && els) {
           this.applyRevealedCardVisual(item, els);
-          if (item.role === WORD_ROLES.MINE) anyMine = true;
+          if (item.role === WORD_ROLES.MINE) {
+            anyMine = true;
+            if (item.pickers && item.pickers.length > 0) {
+              anyMineWithPickers = true;
+            }
+          }
         }
       }
     });
-    if (anyMine) {
-      this.triggerCardEffects({ role: WORD_ROLES.MINE });
+    if (anyMineWithPickers || (anyMine && this.gameMode !== GAME_MODES.HUNTER)) {
+      this.triggerCardEffects({ role: WORD_ROLES.MINE, pickers: anyMineWithPickers ? [{}] : [] });
     }
     this.finishReveal();
   }

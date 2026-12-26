@@ -1,5 +1,5 @@
 /**
- * mine スコアリング・バリデーション・特別賞算出ロジック
+ * mine スコアリング・バリデーション・特別賞算出ロジック (2択シンプル版)
  */
 
 import {
@@ -13,33 +13,24 @@ import {
 /**
  * 主役のワード設定（assignments配列）を検証する
  * - 地雷(mine)が1個以上必須
- * - 好き(favorite)は0個以上自由
- * - 全部地雷は禁止（最低1個は normal または favorite を残す）
- *
- * @param {number} itemCount
- * @param {string[]} assignments
- * @returns {{ valid: boolean, mineCount: number, favoriteCount: number, normalCount: number, reason: string }}
+ * - 全部地雷は禁止（最低1個は normal を残す）
  */
 export function validateHostAssignments(itemCount, assignments) {
   if (!Array.isArray(assignments) || assignments.length !== itemCount) {
     return {
       valid: false,
       mineCount: 0,
-      favoriteCount: 0,
       normalCount: 0,
       reason: '選択肢の数が一致しません。'
     };
   }
 
   let mineCount = 0;
-  let favoriteCount = 0;
   let normalCount = 0;
 
   for (const role of assignments) {
     if (role === WORD_ROLES.MINE) {
       mineCount++;
-    } else if (role === WORD_ROLES.FAVORITE) {
-      favoriteCount++;
     } else {
       normalCount++;
     }
@@ -49,7 +40,6 @@ export function validateHostAssignments(itemCount, assignments) {
     return {
       valid: false,
       mineCount,
-      favoriteCount,
       normalCount,
       reason: '地雷ワード（💣）を最低1個設定してください。'
     };
@@ -59,16 +49,14 @@ export function validateHostAssignments(itemCount, assignments) {
     return {
       valid: false,
       mineCount,
-      favoriteCount,
       normalCount,
-      reason: 'すべてを地雷にすることはできません。最低1個はセーフ（普通または好き）を残してください。'
+      reason: 'すべてを地雷にすることはできません。最低1個はセーフ（⚪）を残してください。'
     };
   }
 
   return {
     valid: true,
     mineCount,
-    favoriteCount,
     normalCount,
     reason: ''
   };
@@ -76,9 +64,6 @@ export function validateHostAssignments(itemCount, assignments) {
 
 /**
  * 予想側1人分の選択を採点する
- *
- * @param {{ itemIndex: number, isBoost: boolean } | null | undefined} guess
- * @param {string[]} hostAssignments
  */
 export function evaluateGuess(guess, hostAssignments, gameMode = GAME_MODES.SURVIVAL) {
   if (
@@ -92,111 +77,67 @@ export function evaluateGuess(guess, hostAssignments, gameMode = GAME_MODES.SURV
       outcome: 'none',
       score: 0,
       role: null,
-      isBoost: false,
       isMineHit: false,
-      isFavoriteHit: false,
       isDangerHit: false,
       isJackpotHit: false,
-      isMiss: false,
       badgeText: '未提出',
       shortText: '未選択 (0点)'
     };
   }
 
-  const isBoost = Boolean(guess.isBoost);
-  const rawRole = hostAssignments[guess.itemIndex];
-  const role =
-    rawRole === WORD_ROLES.MINE || rawRole === WORD_ROLES.FAVORITE
-      ? rawRole
-      : WORD_ROLES.NORMAL;
-
+  const role = hostAssignments[guess.itemIndex] === WORD_ROLES.MINE ? WORD_ROLES.MINE : WORD_ROLES.NORMAL;
   const modeRules = SCORING_RULES_BY_MODE[gameMode] || SCORING_RULES_BY_MODE[GAME_MODES.SURVIVAL];
-  const table = isBoost ? modeRules.boost : modeRules.normal;
-  const score = table[role];
-  const outcome = `${isBoost ? 'boost' : 'normal'}_${role}`;
+  const score = modeRules[role];
+  const outcome = role;
+  const isHunter = gameMode === GAME_MODES.HUNTER;
 
   let badgeText = '';
   let shortText = '';
 
-  if (gameMode === GAME_MODES.HUNTER) {
-    if (outcome === 'boost_mine') {
-      badgeText = '🔥 地雷大当たり！';
-      shortText = `地雷×倍率 (+${score}点)`;
-    } else if (outcome === 'normal_mine') {
+  if (isHunter) {
+    if (role === WORD_ROLES.MINE) {
       badgeText = '🎯 地雷的中！';
       shortText = `地雷 (+${score}点)`;
-    } else if (outcome === 'boost_normal') {
-      badgeText = '💨 倍率空振り';
-      shortText = `普通×倍率 (${score}点)`;
-    } else if (outcome === 'normal_normal') {
-      badgeText = '💨 ハズレ';
-      shortText = '普通 (0点)';
-    } else if (outcome === 'normal_favorite') {
-      badgeText = '💔 逆地雷 LOSE';
-      shortText = `好き (${score}点)`;
     } else {
-      badgeText = '☠️ 逆大爆発 LOSE';
-      shortText = `好き×倍率 (${score}点)`;
+      badgeText = '💨 ハズレ';
+      shortText = 'セーフ (0点)';
     }
   } else {
-    if (outcome === 'boost_favorite') {
-      badgeText = '🔥 大当たり！';
-      shortText = `好き×倍率 (+${score}点)`;
-    } else if (outcome === 'boost_normal') {
-      badgeText = '💨 空振り';
-      shortText = '普通×倍率 (0点)';
-    } else if (outcome === 'boost_mine') {
-      badgeText = '☠️ 特大爆発 LOSE';
-      shortText = `地雷×倍率 (${score}点)`;
-    } else if (outcome === 'normal_favorite') {
-      badgeText = '💖 好き的中！';
-      shortText = `好き (+${score}点)`;
-    } else if (outcome === 'normal_normal') {
-      badgeText = '✅ セーフ';
-      shortText = `普通 (+${score}点)`;
-    } else {
+    if (role === WORD_ROLES.MINE) {
       badgeText = '💣 地雷爆発 LOSE';
       shortText = `地雷 (${score}点)`;
+    } else {
+      badgeText = '✅ セーフ';
+      shortText = `セーフ (+${score}点)`;
     }
   }
 
-  const isHunter = gameMode === GAME_MODES.HUNTER;
   return {
     outcome,
     score,
     role,
-    isBoost,
     isMineHit: role === WORD_ROLES.MINE,
-    isFavoriteHit: role === WORD_ROLES.FAVORITE,
-    isDangerHit: isHunter ? role === WORD_ROLES.FAVORITE : role === WORD_ROLES.MINE,
-    isJackpotHit: isHunter ? role === WORD_ROLES.MINE : role === WORD_ROLES.FAVORITE,
-    isMiss: outcome === 'boost_normal',
+    isDangerHit: !isHunter && role === WORD_ROLES.MINE,
+    isJackpotHit: isHunter && role === WORD_ROLES.MINE,
     badgeText,
     shortText
   };
 }
 
 /**
- * ラウンド全体の結果と選択肢ごとの選択者内訳を算出する
- *
- * @param {string[]} items
- * @param {string[]} hostAssignments
- * @param {Array<{ peerId: string, playerName: string, action: { itemIndex: number, isBoost: boolean } | null }>} guessersList
+ * ラウンド全体の結果と選択肢ごとの選択者内訳を算出する（後方互換用）
  */
-export function calculateRoundResults(items, hostAssignments, guessersList) {
+export function calculateRoundResults(items, hostAssignments, guessersList, gameMode = GAME_MODES.SURVIVAL) {
   const playerResults = [];
   const itemBreakdown = items.map((text, itemIndex) => ({
     itemIndex,
     text,
-    role:
-      hostAssignments[itemIndex] === WORD_ROLES.MINE || hostAssignments[itemIndex] === WORD_ROLES.FAVORITE
-        ? hostAssignments[itemIndex]
-        : WORD_ROLES.NORMAL,
+    role: hostAssignments[itemIndex] === WORD_ROLES.MINE ? WORD_ROLES.MINE : WORD_ROLES.NORMAL,
     pickers: []
   }));
 
   for (const g of guessersList) {
-    const evalRes = evaluateGuess(g.action, hostAssignments);
+    const evalRes = evaluateGuess(g.action, hostAssignments, gameMode);
     const chosenIndex =
       g.action && typeof g.action.itemIndex === 'number' && g.action.itemIndex >= 0 && g.action.itemIndex < items.length
         ? g.action.itemIndex
@@ -207,13 +148,10 @@ export function calculateRoundResults(items, hostAssignments, guessersList) {
       playerName: g.playerName,
       itemIndex: chosenIndex,
       chosenWord: chosenIndex !== null ? items[chosenIndex] : '（未選択）',
-      isBoost: evalRes.isBoost,
       role: evalRes.role,
       outcome: evalRes.outcome,
       score: evalRes.score,
       isMineHit: evalRes.isMineHit,
-      isFavoriteHit: evalRes.isFavoriteHit,
-      isMiss: evalRes.isMiss,
       badgeText: evalRes.badgeText,
       shortText: evalRes.shortText
     };
@@ -224,7 +162,6 @@ export function calculateRoundResults(items, hostAssignments, guessersList) {
       itemBreakdown[chosenIndex].pickers.push({
         peerId: g.peerId,
         playerName: g.playerName,
-        isBoost: evalRes.isBoost,
         score: evalRes.score,
         outcome: evalRes.outcome,
         badgeText: evalRes.badgeText
@@ -232,7 +169,6 @@ export function calculateRoundResults(items, hostAssignments, guessersList) {
     }
   }
 
-  // 高得点順にソート
   playerResults.sort((a, b) => b.score - a.score);
 
   return {
@@ -243,11 +179,6 @@ export function calculateRoundResults(items, hostAssignments, guessersList) {
 
 /**
  * マルチターン制：1ターン分の採点・オープン対象・継続/終了判定を行う
- *
- * @param {string[]} items
- * @param {string[]} hostAssignments
- * @param {number[]} openedIndices 前ターンまでに既に開いているインデックス
- * @param {Array<{ peerId: string, playerName: string, action: { itemIndex: number, isBoost: boolean } | null }>} guessersList
  */
 export function evaluateTurn(
   items,
@@ -290,16 +221,13 @@ export function evaluateTurn(
       playerName: g.playerName,
       itemIndex: chosenIndex,
       chosenWord: chosenIndex !== null ? items[chosenIndex] : '（未選択）',
-      isBoost: evalRes.isBoost,
       comment,
       role: evalRes.role,
       outcome: evalRes.outcome,
       score: evalRes.score,
       isMineHit: evalRes.isMineHit,
-      isFavoriteHit: evalRes.isFavoriteHit,
       isDangerHit: evalRes.isDangerHit,
       isJackpotHit: evalRes.isJackpotHit,
-      isMiss: evalRes.isMiss,
       badgeText: evalRes.badgeText,
       shortText: evalRes.shortText
     };
@@ -313,7 +241,6 @@ export function evaluateTurn(
       pickersByIndex.get(chosenIndex).push({
         peerId: g.peerId,
         playerName: g.playerName,
-        isBoost: evalRes.isBoost,
         comment,
         score: evalRes.score,
         outcome: evalRes.outcome,
@@ -350,16 +277,12 @@ export function evaluateTurn(
   }
 
   const turnItems = items.map((text, itemIndex) => {
-    const actualRole =
-      hostAssignments[itemIndex] === WORD_ROLES.MINE || hostAssignments[itemIndex] === WORD_ROLES.FAVORITE
-        ? hostAssignments[itemIndex]
-        : WORD_ROLES.NORMAL;
+    const actualRole = hostAssignments[itemIndex] === WORD_ROLES.MINE ? WORD_ROLES.MINE : WORD_ROLES.NORMAL;
     const rawReason =
       Array.isArray(hostReasons) && typeof hostReasons[itemIndex] === 'string'
         ? hostReasons[itemIndex].trim().slice(0, MAX_REASON_LENGTH)
         : '';
-    const itemReason =
-      actualRole === WORD_ROLES.MINE || actualRole === WORD_ROLES.FAVORITE ? rawReason : '';
+    const itemReason = actualRole === WORD_ROLES.MINE ? rawReason : '';
 
     if (openedSet.has(itemIndex)) {
       return {
@@ -431,18 +354,6 @@ export function evaluateTurn(
 
 /**
  * セッション終了時の特別賞を算出する
- *
- * @param {Array<{
- *   peerId: string,
- *   playerName: string,
- *   totalScore: number,
- *   mineHits: number,
- *   boostMineHits: number,
- *   boostFavoriteHits: number,
- *   favoriteHits: number,
- *   boostNormalMisses: number,
- *   roundsGuessed: number
- * }>} playerStatsList
  */
 export function calculateSpecialAwards(playerStatsList) {
   if (!Array.isArray(playerStatsList) || playerStatsList.length === 0) {
@@ -451,39 +362,7 @@ export function calculateSpecialAwards(playerStatsList) {
 
   const awards = [];
 
-  // 1. 最強ギャンブラー (倍率ONで好きを当てた回数最多)
-  const maxBoostFav = Math.max(...playerStatsList.map((p) => p.boostFavoriteHits || 0));
-  if (maxBoostFav > 0) {
-    const winners = playerStatsList
-      .filter((p) => (p.boostFavoriteHits || 0) === maxBoostFav)
-      .map((p) => p.playerName);
-    awards.push({
-      id: 'best-gambler',
-      icon: '🔥',
-      title: '最強ギャンブラー賞',
-      winners,
-      detail: `倍率ONで好きなワードを ${maxBoostFav} 回的中！`,
-      accent: 'gold'
-    });
-  }
-
-  // 2. 特大自爆王 (倍率ONで地雷を踏んだ回数最多)
-  const maxBoostMine = Math.max(...playerStatsList.map((p) => p.boostMineHits || 0));
-  if (maxBoostMine > 0) {
-    const winners = playerStatsList
-      .filter((p) => (p.boostMineHits || 0) === maxBoostMine)
-      .map((p) => p.playerName);
-    awards.push({
-      id: 'mega-boom',
-      icon: '💥',
-      title: '特大自爆王',
-      winners,
-      detail: `倍率ONで地雷に ${maxBoostMine} 回ダイブ (-60点)！`,
-      accent: 'danger'
-    });
-  }
-
-  // 3. 地雷王 (地雷を踏んだ総回数最多)
+  // 1. 地雷王 (回避モードで地雷を踏んだ回数最多)
   const maxMineHits = Math.max(...playerStatsList.map((p) => p.mineHits || 0));
   if (maxMineHits > 0) {
     const winners = playerStatsList
@@ -499,23 +378,7 @@ export function calculateSpecialAwards(playerStatsList) {
     });
   }
 
-  // 4. 心眼マスター (好きを当てた総回数最多)
-  const maxFavHits = Math.max(...playerStatsList.map((p) => p.favoriteHits || 0));
-  if (maxFavHits > 0) {
-    const winners = playerStatsList
-      .filter((p) => (p.favoriteHits || 0) === maxFavHits)
-      .map((p) => p.playerName);
-    awards.push({
-      id: 'mind-reader',
-      icon: '💖',
-      title: '心眼マスター',
-      winners,
-      detail: `好きなワードを計 ${maxFavHits} 回見抜いた！`,
-      accent: 'pink'
-    });
-  }
-
-  // 5. 無傷サバイバー (1回以上予想して地雷ゼロ)
+  // 2. 無傷サバイバー (1回以上予想して回避モードで地雷ゼロ)
   const survivors = playerStatsList.filter((p) => (p.roundsGuessed || 0) > 0 && (p.mineHits || 0) === 0);
   if (survivors.length > 0) {
     awards.push({
@@ -528,23 +391,23 @@ export function calculateSpecialAwards(playerStatsList) {
     });
   }
 
-  // 6. 空振り王 (倍率ONで普通に当たった回数最多)
-  const maxMisses = Math.max(...playerStatsList.map((p) => p.boostNormalMisses || 0));
-  if (maxMisses > 0) {
+  // 3. 生還マスター (回避モードでセーフを当てた総回数最多)
+  const maxSafeHits = Math.max(...playerStatsList.map((p) => p.safeHits || 0));
+  if (maxSafeHits > 0) {
     const winners = playerStatsList
-      .filter((p) => (p.boostNormalMisses || 0) === maxMisses)
+      .filter((p) => (p.safeHits || 0) === maxSafeHits)
       .map((p) => p.playerName);
     awards.push({
-      id: 'air-swing',
-      icon: '💨',
-      title: '空振り王',
+      id: 'safe-master',
+      icon: '✨',
+      title: '生還マスター',
       winners,
-      detail: `倍率ONからの空振りを ${maxMisses} 回記録！`,
-      accent: 'muted'
+      detail: `セーフを計 ${maxSafeHits} 回引き当てた！`,
+      accent: 'gold'
     });
   }
 
-  // 7. 地雷スナイパー賞 (地雷当てモードでの的中最多)
+  // 4. 地雷スナイパー賞 (地雷当てモードでの的中最多)
   const maxHunterHits = Math.max(...playerStatsList.map((p) => p.hunterHits || 0));
   if (maxHunterHits > 0) {
     const winners = playerStatsList

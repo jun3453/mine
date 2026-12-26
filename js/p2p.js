@@ -26,12 +26,8 @@ export const PACKET_TYPES = {
 export function createEmptyStats() {
   return {
     mineHits: 0,
-    boostMineHits: 0,
-    boostFavoriteHits: 0,
-    favoriteHits: 0,
-    boostNormalMisses: 0,
+    safeHits: 0,
     hunterHits: 0,
-    boostHunterHits: 0,
     roundsGuessed: 0
   };
 }
@@ -218,37 +214,54 @@ export class HostPeerManager {
     }
   }
 
-  getSubmissionStatusList(roundHostId, hostSubmitted, isFirstTurn = true) {
+  getSubmissionStatusList(roundHostId, hostSubmitted, roundPhase = 'guesser_pick') {
     const isRoomHostRoundHost = this.myPeerId === roundHostId;
-    const list = [
-      {
-        id: this.myPeerId,
-        name: this.myPlayerName,
-        submitted: isRoomHostRoundHost && !isFirstTurn ? true : Boolean(hostSubmitted),
-        isRoundHost: isRoomHostRoundHost,
-        isHost: true,
-        isDisconnected: false
+    const isHostSetup = roundPhase === 'host_setup';
+    const list = [];
+
+    const addEntry = (id, name, submitted, isRH, isHost, isDisconnected) => {
+      if (isHostSetup) {
+        if (!isRH) return;
+        list.push({
+          id,
+          name,
+          submitted: Boolean(submitted),
+          isRoundHost: true,
+          isHost,
+          isDisconnected
+        });
+      } else {
+        list.push({
+          id,
+          name,
+          submitted: isRH ? true : Boolean(submitted),
+          isRoundHost: isRH,
+          isHost,
+          isDisconnected
+        });
       }
-    ];
+    };
+
+    addEntry(this.myPeerId, this.myPlayerName, hostSubmitted, isRoomHostRoundHost, true, false);
     for (const [peerId, p] of this.players.entries()) {
       const isDisconnected = Boolean(p.conn && !p.conn.open);
-      const isRH = peerId === roundHostId;
-      list.push({
-        id: peerId,
-        name: p.name,
-        submitted: isRH && !isFirstTurn ? true : Boolean(p.submitted),
-        isRoundHost: isRH,
-        isHost: false,
-        isDisconnected
-      });
+      addEntry(peerId, p.name, p.submitted, peerId === roundHostId, false, isDisconnected);
     }
     return list;
   }
 
-  broadcastSubmissionStatus(roundHostId, hostSubmitted, isFirstTurn = true) {
-    const list = this.getSubmissionStatusList(roundHostId, hostSubmitted, isFirstTurn);
+  broadcastSubmissionStatus(roundHostId, hostSubmitted, roundPhase = 'guesser_pick') {
+    const list = this.getSubmissionStatusList(roundHostId, hostSubmitted, roundPhase);
     this.broadcast(PACKET_TYPES.SUBMISSION_STATUS, { statusList: list });
     return list;
+  }
+
+  hasActiveGuessers(roundHostId) {
+    if (this.myPeerId !== roundHostId) return true;
+    for (const p of this.players.values()) {
+      if (!p.conn || p.conn.open) return true;
+    }
+    return false;
   }
 
   setHostReady(isReady, themeData) {
@@ -439,17 +452,23 @@ export class HostPeerManager {
     this.broadcast(PACKET_TYPES.SKIP_ROUND, payload);
   }
 
-  areAllSubmissionsReceived(hostSubmitted, roundHostId = null, isFirstTurn = true) {
+  areAllSubmissionsReceived(hostSubmitted, roundHostId = null, roundPhase = 'guesser_pick') {
     const isRoomHostRoundHost = this.myPeerId === roundHostId;
-    if (isFirstTurn || !isRoomHostRoundHost) {
-      if (!hostSubmitted) return false;
+    if (roundPhase === 'host_setup') {
+      if (isRoomHostRoundHost) return Boolean(hostSubmitted);
+      const rh = this.players.get(roundHostId);
+      return Boolean(rh && rh.submitted);
+    }
+
+    if (!isRoomHostRoundHost && !hostSubmitted) {
+      return false;
     }
     for (const [peerId, p] of this.players.entries()) {
       if (p.conn && !p.conn.open) {
         console.warn(`[Host] プレイヤー ${p.name} (${peerId}) は切断中のため提出チェック対象外`);
         continue;
       }
-      if (!isFirstTurn && peerId === roundHostId) {
+      if (peerId === roundHostId) {
         continue;
       }
       if (!p.submitted) return false;
