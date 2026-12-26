@@ -1,10 +1,11 @@
 /**
- * ドラマチック段階オープン演出マネージャー (mine)
- * - 誰がどのワードを選んだか（🔥倍率ONバッジ付き）を表示した状態で全カード伏せスタート
- * - 主役またはホストが1枚ずつ（または一括で）オープンし、💣地雷 / 💖好き / ⚪普通 を発表！
+ * ドラマチック段階オープン演出マネージャー (mine - マルチターン対応)
+ * - 1ターンで「誰かが選んだカードだけ」をめくり対象にする
+ * - 選ばれなかったカードは正体非公開のままロック維持
+ * - 地雷が出たら即終了、地雷がなければ次ターンへ継続、地雷だけ残ったら完全クリア終了
  */
 
-import { WORD_ROLES } from './config.js';
+import { WORD_ROLES, GAME_MODES } from './config.js';
 import { ConfettiManager } from './confetti.js';
 
 function isSafeImageUrl(url) {
@@ -22,14 +23,19 @@ export class MineRevealManager {
     this.onBroadcastStep = onBroadcastStep;
     this.onGoResult = onGoResult;
 
-    this.itemBreakdown = [];
+    this.turnItems = [];
     this.itemImages = {};
     this.imageMode = 'text';
     this.canControl = false;
-    this.revealedIndices = new Set();
+    this.revealedTargetIndices = new Set();
     this.isFinished = false;
     this.orderedSteps = [];
     this.cardElements = [];
+
+    this.turnNumber = 1;
+    this.gameMode = GAME_MODES.SURVIVAL;
+    this.remainingUnopenedCount = 0;
+    this.endReason = null; // 'mine_hit' | 'only_mines_left' | 'solo_end' | 'quick_end' | 'hunter_end' | null
 
     // DOM要素
     this.stageEl = null;
@@ -44,6 +50,9 @@ export class MineRevealManager {
     this.btnNext = null;
     this.btnSkip = null;
     this.finishedCard = null;
+    this.finishedIconEl = null;
+    this.finishedTextEl = null;
+    this.finishedGuestWaitEl = null;
     this.btnGoResult = null;
     this.flashOverlay = null;
   }
@@ -61,6 +70,9 @@ export class MineRevealManager {
     btnNext,
     btnSkip,
     finishedCard,
+    finishedIconEl,
+    finishedTextEl,
+    finishedGuestWaitEl,
     btnGoResult,
     flashOverlay
   }) {
@@ -76,6 +88,9 @@ export class MineRevealManager {
     this.btnNext = btnNext;
     this.btnSkip = btnSkip;
     this.finishedCard = finishedCard;
+    this.finishedIconEl = finishedIconEl;
+    this.finishedTextEl = finishedTextEl;
+    this.finishedGuestWaitEl = finishedGuestWaitEl;
     this.btnGoResult = btnGoResult;
     this.flashOverlay = flashOverlay;
 
@@ -92,27 +107,25 @@ export class MineRevealManager {
     }
   }
 
-  initStage(resultPayload, { canControl, isRoomHostButNotRoundHost, roundHostName }) {
+  initStage(turnRevealPayload, { canControl, isRoomHostButNotRoundHost, roundHostName }) {
     this.cleanup();
 
-    this.itemBreakdown = Array.isArray(resultPayload.itemBreakdown) ? resultPayload.itemBreakdown : [];
-    this.itemImages = resultPayload.itemImages || {};
-    this.imageMode = resultPayload.imageMode || 'text';
+    this.turnItems = Array.isArray(turnRevealPayload.turnItems) ? turnRevealPayload.turnItems : [];
+    this.itemImages = turnRevealPayload.itemImages || {};
+    this.imageMode = turnRevealPayload.imageMode || 'text';
     this.canControl = Boolean(canControl);
-    this.revealedIndices = new Set();
-    this.isFinished = false;
+    this.gameMode = turnRevealPayload.gameMode || GAME_MODES.SURVIVAL;
+    this.orderedSteps = Array.isArray(turnRevealPayload.revealOrderIndices)
+      ? [...turnRevealPayload.revealOrderIndices]
+      : (Array.isArray(turnRevealPayload.pickedIndicesThisTurn)
+        ? [...turnRevealPayload.pickedIndicesThisTurn]
+        : []);
+    this.turnNumber = turnRevealPayload.turnNumber || 1;
+    this.remainingUnopenedCount = turnRevealPayload.remainingUnopenedCount ?? 0;
+    this.endReason = turnRevealPayload.endReason ?? null;
 
-    // 誰かが選んだカードを優先してめくる順を計算
-    const pickedIndices = [];
-    const unpickedIndices = [];
-    this.itemBreakdown.forEach((item, idx) => {
-      if (item.pickers && item.pickers.length > 0) {
-        pickedIndices.push(idx);
-      } else {
-        unpickedIndices.push(idx);
-      }
-    });
-    this.orderedSteps = [...pickedIndices, ...unpickedIndices];
+    this.revealedTargetIndices = new Set();
+    this.isFinished = false;
 
     if (this.controlsEl) {
       this.controlsEl.style.display = this.canControl ? 'flex' : 'none';
@@ -134,6 +147,10 @@ export class MineRevealManager {
     this.renderCards();
     this.updateAnnouncerInitial();
     this.updateControlsUI();
+
+    if (this.orderedSteps.length === 0) {
+      this.finishReveal();
+    }
   }
 
   renderCards() {
@@ -141,24 +158,44 @@ export class MineRevealManager {
     this.gridEl.innerHTML = '';
     this.cardElements = [];
 
-    this.itemBreakdown.forEach((item, idx) => {
+    this.turnItems.forEach((item, idx) => {
       const card = document.createElement('div');
-      card.className = 'reveal-word-card is-hidden';
       card.dataset.index = String(idx);
 
-      if (this.canControl) {
-        card.classList.add('is-clickable');
-        card.setAttribute('role', 'button');
-        card.setAttribute('title', `「${item.text}」をめくる`);
-        card.addEventListener('click', () => this.executeRevealIndex(idx));
+      const statusBadge = document.createElement('div');
+
+      if (item.status === 'already_opened') {
+        card.className = `reveal-word-card is-revealed is-already-opened role-${item.role}`;
+        statusBadge.className = `reveal-card-status status-${item.role}`;
+        statusBadge.textContent =
+          item.role === WORD_ROLES.FAVORITE ? '💖 公開済 (好き)' :
+          item.role === WORD_ROLES.MINE ? '💣 公開済 (地雷)' : '✅ 公開済 (普通)';
+      } else if (item.status === 'picked_this_turn') {
+        card.className = 'reveal-word-card is-hidden is-picked-target';
+        statusBadge.className = 'reveal-card-status status-picked-target';
+        statusBadge.textContent = this.canControl ? '🎯 クリックでめくる！' : '🎯 このターン選択！';
+        if (this.canControl) {
+          card.classList.add('is-clickable');
+          card.setAttribute('role', 'button');
+          card.setAttribute('title', `「${item.text}」をめくる`);
+          card.addEventListener('click', () => this.executeRevealIndex(idx));
+        }
+      } else if (item.status === 'unpicked_reveal') {
+        card.className = 'reveal-word-card is-hidden';
+        statusBadge.className = 'reveal-card-status status-locked';
+        statusBadge.textContent = this.canControl ? '🔒 クリックでめくる' : '🔒 未公開';
+        if (this.canControl) {
+          card.classList.add('is-clickable');
+          card.setAttribute('role', 'button');
+          card.setAttribute('title', `「${item.text}」をめくる`);
+          card.addEventListener('click', () => this.executeRevealIndex(idx));
+        }
+      } else {
+        card.className = 'reveal-word-card is-unpicked-locked';
+        statusBadge.className = 'reveal-card-status status-unpicked';
+        statusBadge.textContent = '🔒 未選択（このまま残る）';
       }
 
-      // カード上部：正体バッジエリア（未公開時は 🔒）
-      const statusBadge = document.createElement('div');
-      statusBadge.className = 'reveal-card-status status-locked';
-      statusBadge.textContent = this.canControl ? '🔒 クリックでめくる' : '🔒 未公開';
-
-      // 画像ありモード対応
       if (this.imageMode === 'image') {
         const imgWrap = document.createElement('div');
         imgWrap.className = 'word-card-thumb-wrap';
@@ -179,27 +216,41 @@ export class MineRevealManager {
         card.appendChild(imgWrap);
       }
 
-      // ワード名
       const wordTitle = document.createElement('div');
       wordTitle.className = 'reveal-card-word';
       wordTitle.textContent = item.text;
 
-      // 選んだ人リスト
       const pickersWrap = document.createElement('div');
       pickersWrap.className = 'reveal-card-pickers';
 
-      if (item.pickers && item.pickers.length > 0) {
+      if (item.status === 'picked_this_turn' && item.pickers && item.pickers.length > 0) {
         item.pickers.forEach((p) => {
+          const entry = document.createElement('div');
+          entry.className = 'picker-entry';
+
           const chip = document.createElement('span');
           chip.className = `picker-chip ${p.isBoost ? 'picker-chip-boost' : 'picker-chip-normal'}`;
           chip.dataset.peerId = p.peerId;
           chip.textContent = p.isBoost ? `🔥 ${p.playerName} (倍率ON)` : `👤 ${p.playerName}`;
-          pickersWrap.appendChild(chip);
+          entry.appendChild(chip);
+
+          if (p.comment) {
+            const commentBubble = document.createElement('span');
+            commentBubble.className = 'picker-comment-bubble';
+            commentBubble.textContent = `「${p.comment}」`;
+            entry.appendChild(commentBubble);
+          }
+          pickersWrap.appendChild(entry);
         });
+      } else if (item.status === 'already_opened') {
+        const lbl = document.createElement('span');
+        lbl.className = 'picker-none-label';
+        lbl.textContent = '前ターンまでに開放済';
+        pickersWrap.appendChild(lbl);
       } else {
         const noneEl = document.createElement('span');
         noneEl.className = 'picker-none-label';
-        noneEl.textContent = '選択者なし';
+        noneEl.textContent = '誰も選んでいません';
         pickersWrap.appendChild(noneEl);
       }
 
@@ -207,18 +258,25 @@ export class MineRevealManager {
       card.appendChild(wordTitle);
       card.appendChild(pickersWrap);
 
+      if (item.status === 'already_opened' && item.reason) {
+        const reasonBox = document.createElement('div');
+        reasonBox.className = 'reveal-host-reason';
+        reasonBox.textContent = `👑 理由: 「${item.reason}」`;
+        card.appendChild(reasonBox);
+      }
+
       this.gridEl.appendChild(card);
       this.cardElements[idx] = { card, statusBadge, pickersWrap };
     });
   }
 
   getNextUnrevealedIndex() {
-    return this.orderedSteps.find((idx) => !this.revealedIndices.has(idx)) ?? null;
+    return this.orderedSteps.find((idx) => !this.revealedTargetIndices.has(idx)) ?? null;
   }
 
   executeRevealIndex(idx) {
     if (!this.canControl || this.isFinished) return;
-    if (this.revealedIndices.has(idx)) return;
+    if (!this.orderedSteps.includes(idx) || this.revealedTargetIndices.has(idx)) return;
     this.revealCard(idx);
     if (this.onBroadcastStep) {
       this.onBroadcastStep({ itemIndex: idx });
@@ -250,15 +308,22 @@ export class MineRevealManager {
   }
 
   revealCard(idx) {
-    if (this.revealedIndices.has(idx)) return;
-    const item = this.itemBreakdown[idx];
+    if (!this.orderedSteps.includes(idx) || this.revealedTargetIndices.has(idx)) return;
+    const item = this.turnItems[idx];
     const els = this.cardElements[idx];
     if (!item || !els) return;
 
-    this.revealedIndices.add(idx);
-    const { card, statusBadge, pickersWrap } = els;
+    this.revealedTargetIndices.add(idx);
+    this.applyRevealedCardVisual(item, els);
+    this.triggerCardEffects(item);
+    this.updateAnnouncerForCard(item);
+    this.updateControlsUI();
+    this.checkAllRevealed();
+  }
 
-    card.classList.remove('is-hidden', 'is-clickable');
+  applyRevealedCardVisual(item, els) {
+    const { card, statusBadge, pickersWrap } = els;
+    card.classList.remove('is-hidden', 'is-clickable', 'is-picked-target');
     card.classList.add('is-revealed', `role-${item.role}`, 'card-flip-pop');
 
     if (item.role === WORD_ROLES.MINE) {
@@ -272,51 +337,91 @@ export class MineRevealManager {
       statusBadge.textContent = '⚪ 普通 (セーフ)';
     }
 
-    // 選んだ人の結果チップを更新
     if (item.pickers && item.pickers.length > 0) {
       pickersWrap.innerHTML = '';
+      const isHunter = this.gameMode === GAME_MODES.HUNTER;
       item.pickers.forEach((p) => {
+        const entry = document.createElement('div');
+        entry.className = 'picker-entry';
+
         const chip = document.createElement('span');
         const sign = p.score > 0 ? `+${p.score}` : `${p.score}`;
         let cls = 'picker-result-chip ';
         let label = '';
 
-        if (p.outcome === 'boost_mine') {
-          cls += 'result-boost-mine';
-          label = `☠️ ${p.playerName} ${sign}点`;
-        } else if (p.outcome === 'normal_mine') {
-          cls += 'result-normal-mine';
-          label = `💥 ${p.playerName} ${sign}点`;
-        } else if (p.outcome === 'boost_favorite') {
-          cls += 'result-boost-fav';
-          label = `🔥 ${p.playerName} ${sign}点！`;
-        } else if (p.outcome === 'normal_favorite') {
-          cls += 'result-normal-fav';
-          label = `💖 ${p.playerName} ${sign}点`;
-        } else if (p.outcome === 'boost_normal') {
-          cls += 'result-boost-miss';
-          label = `💨 ${p.playerName} 0点(空振り)`;
+        if (isHunter) {
+          if (p.outcome === 'boost_mine') {
+            cls += 'result-boost-fav';
+            label = `🔥 ${p.playerName} ${sign}点！`;
+          } else if (p.outcome === 'normal_mine') {
+            cls += 'result-normal-safe';
+            label = `🎯 ${p.playerName} ${sign}点`;
+          } else if (p.outcome === 'boost_favorite') {
+            cls += 'result-boost-mine';
+            label = `☠️ ${p.playerName} ${sign}点`;
+          } else if (p.outcome === 'normal_favorite') {
+            cls += 'result-normal-mine';
+            label = `💔 ${p.playerName} ${sign}点`;
+          } else if (p.outcome === 'boost_normal') {
+            cls += 'result-boost-miss';
+            label = `💨 ${p.playerName} ${sign}点`;
+          } else {
+            cls += 'result-boost-miss';
+            label = `💨 ${p.playerName} 0点`;
+          }
         } else {
-          cls += 'result-normal-safe';
-          label = `✅ ${p.playerName} ${sign}点`;
+          if (p.outcome === 'boost_mine') {
+            cls += 'result-boost-mine';
+            label = `☠️ ${p.playerName} ${sign}点`;
+          } else if (p.outcome === 'normal_mine') {
+            cls += 'result-normal-mine';
+            label = `💥 ${p.playerName} ${sign}点`;
+          } else if (p.outcome === 'boost_favorite') {
+            cls += 'result-boost-fav';
+            label = `🔥 ${p.playerName} ${sign}点！`;
+          } else if (p.outcome === 'normal_favorite') {
+            cls += 'result-normal-fav';
+            label = `💖 ${p.playerName} ${sign}点`;
+          } else if (p.outcome === 'boost_normal') {
+            cls += 'result-boost-miss';
+            label = `💨 ${p.playerName} 0点(空振り)`;
+          } else {
+            cls += 'result-normal-safe';
+            label = `✅ ${p.playerName} ${sign}点`;
+          }
         }
 
         chip.className = cls;
         chip.textContent = label;
-        pickersWrap.appendChild(chip);
+        entry.appendChild(chip);
+
+        if (p.comment) {
+          const commentBubble = document.createElement('span');
+          commentBubble.className = 'picker-comment-bubble';
+          commentBubble.textContent = `「${p.comment}」`;
+          entry.appendChild(commentBubble);
+        }
+
+        pickersWrap.appendChild(entry);
       });
     }
 
-    this.triggerCardEffects(item);
-    this.updateAnnouncerForCard(item);
-    this.updateControlsUI();
-    this.checkAllRevealed();
+    if (item.reason && !card.querySelector('.reveal-host-reason')) {
+      const reasonBox = document.createElement('div');
+      reasonBox.className = 'reveal-host-reason';
+      reasonBox.textContent = `👑 主役の理由: 「${item.reason}」`;
+      card.appendChild(reasonBox);
+    }
   }
 
   triggerCardEffects(item) {
     const hasPickers = item.pickers && item.pickers.length > 0;
-    if (item.role === WORD_ROLES.MINE && hasPickers) {
-      // 地雷爆発！画面揺れ + 赤フラッシュ + 爆発パーティクル
+    if (!hasPickers) return;
+    const isHunter = this.gameMode === GAME_MODES.HUNTER;
+    const isDanger = isHunter ? item.role === WORD_ROLES.FAVORITE : item.role === WORD_ROLES.MINE;
+    const isJackpot = isHunter ? item.role === WORD_ROLES.MINE : item.role === WORD_ROLES.FAVORITE;
+
+    if (isDanger) {
       if (this.stageEl) {
         this.stageEl.classList.remove('shake-explosion');
         void this.stageEl.offsetWidth;
@@ -330,7 +435,7 @@ export class MineRevealManager {
       if (this.confetti) {
         this.confetti.burstExplosion(80, 1300);
       }
-    } else if (item.role === WORD_ROLES.FAVORITE && hasPickers) {
+    } else if (isJackpot) {
       if (this.confetti) {
         this.confetti.start(90, 2600);
       }
@@ -343,6 +448,45 @@ export class MineRevealManager {
     const pickers = item.pickers || [];
     const boostPickers = pickers.filter((p) => p.isBoost).map((p) => p.playerName);
     const allNames = pickers.map((p) => p.playerName).join('・');
+    const isHunter = this.gameMode === GAME_MODES.HUNTER;
+
+    if (isHunter) {
+      if (item.role === WORD_ROLES.MINE) {
+        if (pickers.length > 0) {
+          this.announcerBanner.className = 'reveal-announcer-banner all-finished';
+          this.announcerIcon.textContent = '🎯';
+          this.announcerText.textContent = boostPickers.length > 0
+            ? `神スナイパー！！「${item.text}」は地雷！ 倍率ONの ${boostPickers.join('・')} が +60点獲得！！`
+            : `見事的中！！「${item.text}」は地雷！ ${allNames} が +30点獲得！`;
+        } else {
+          this.announcerBanner.className = 'reveal-announcer-banner waiting-step';
+          this.announcerIcon.textContent = '💣';
+          this.announcerText.textContent = `「${item.text}」は地雷でした！（誰も当てられず…）`;
+        }
+      } else if (item.role === WORD_ROLES.FAVORITE) {
+        if (pickers.length > 0) {
+          this.announcerBanner.className = 'reveal-announcer-banner banner-mine-hit';
+          this.announcerIcon.textContent = '💔';
+          this.announcerText.textContent = boostPickers.length > 0
+            ? `逆大惨事！！「${item.text}」は好きなワード！ 倍率ONの ${boostPickers.join('・')} が -60点！！`
+            : `痛恨の逆地雷！！「${item.text}」は好きなワード！ ${allNames} が -20点！`;
+        } else {
+          this.announcerBanner.className = 'reveal-announcer-banner step-opened';
+          this.announcerIcon.textContent = '💖';
+          this.announcerText.textContent = `「${item.text}」は好きなワードでした！（全員回避！）`;
+        }
+      } else {
+        this.announcerBanner.className = 'reveal-announcer-banner banner-normal-miss';
+        this.announcerIcon.textContent = '💨';
+        this.announcerText.textContent = pickers.length > 0
+          ? `「${item.text}」は普通！ ${allNames} はハズレ！`
+          : `「${item.text}」は普通ワードでした。`;
+      }
+      if (item.reason) {
+        this.announcerText.textContent += `（主役の理由:「${item.reason}」）`;
+      }
+      return;
+    }
 
     if (item.role === WORD_ROLES.MINE) {
       if (pickers.length > 0) {
@@ -387,94 +531,103 @@ export class MineRevealManager {
         this.announcerText.textContent = `「${item.text}」は普通ワードでした。`;
       }
     }
+    if (item.reason) {
+      this.announcerText.textContent += `（主役の理由:「${item.reason}」）`;
+    }
   }
 
   revealAll() {
-    this.itemBreakdown.forEach((_, idx) => {
-      if (!this.revealedIndices.has(idx)) {
-        this.revealCardVisualQuiet(idx);
+    let anyMine = false;
+    this.orderedSteps.forEach((idx) => {
+      if (!this.revealedTargetIndices.has(idx)) {
+        this.revealedTargetIndices.add(idx);
+        const item = this.turnItems[idx];
+        const els = this.cardElements[idx];
+        if (item && els) {
+          this.applyRevealedCardVisual(item, els);
+          if (item.role === WORD_ROLES.MINE) anyMine = true;
+        }
       }
     });
+    if (anyMine) {
+      this.triggerCardEffects({ role: WORD_ROLES.MINE });
+    }
     this.finishReveal();
   }
 
-  revealCardVisualQuiet(idx) {
-    if (this.revealedIndices.has(idx)) return;
-    const item = this.itemBreakdown[idx];
-    const els = this.cardElements[idx];
-    if (!item || !els) return;
-
-    this.revealedIndices.add(idx);
-    const { card, statusBadge, pickersWrap } = els;
-    card.classList.remove('is-hidden', 'is-clickable');
-    card.classList.add('is-revealed', `role-${item.role}`);
-
-    if (item.role === WORD_ROLES.MINE) {
-      statusBadge.className = 'reveal-card-status status-mine';
-      statusBadge.textContent = '💣 地雷ワード！';
-    } else if (item.role === WORD_ROLES.FAVORITE) {
-      statusBadge.className = 'reveal-card-status status-favorite';
-      statusBadge.textContent = '💖 好きなワード！';
-    } else {
-      statusBadge.className = 'reveal-card-status status-normal';
-      statusBadge.textContent = '⚪ 普通 (セーフ)';
-    }
-
-    if (item.pickers && item.pickers.length > 0) {
-      pickersWrap.innerHTML = '';
-      item.pickers.forEach((p) => {
-        const chip = document.createElement('span');
-        const sign = p.score > 0 ? `+${p.score}` : `${p.score}`;
-        let cls = 'picker-result-chip ';
-        let label = '';
-        if (p.outcome === 'boost_mine') {
-          cls += 'result-boost-mine';
-          label = `☠️ ${p.playerName} ${sign}点`;
-        } else if (p.outcome === 'normal_mine') {
-          cls += 'result-normal-mine';
-          label = `💥 ${p.playerName} ${sign}点`;
-        } else if (p.outcome === 'boost_favorite') {
-          cls += 'result-boost-fav';
-          label = `🔥 ${p.playerName} ${sign}点！`;
-        } else if (p.outcome === 'normal_favorite') {
-          cls += 'result-normal-fav';
-          label = `💖 ${p.playerName} ${sign}点`;
-        } else if (p.outcome === 'boost_normal') {
-          cls += 'result-boost-miss';
-          label = `💨 ${p.playerName} 0点(空振り)`;
-        } else {
-          cls += 'result-normal-safe';
-          label = `✅ ${p.playerName} ${sign}点`;
-        }
-        chip.className = cls;
-        chip.textContent = label;
-        pickersWrap.appendChild(chip);
-      });
-    }
-  }
-
   checkAllRevealed() {
-    if (this.revealedIndices.size >= this.itemBreakdown.length) {
+    if (this.revealedTargetIndices.size >= this.orderedSteps.length) {
       this.finishReveal();
     }
   }
 
   finishReveal() {
     this.isFinished = true;
-    if (this.announcerBanner && this.announcerIcon && this.announcerText) {
-      this.announcerBanner.className = 'reveal-announcer-banner all-finished';
-      this.announcerIcon.textContent = '🎉';
-      this.announcerText.textContent = 'すべてのワードの正体が明らかになりました！ラウンド結果を確認しましょう！';
-    }
+
     if (this.controlsEl) {
       this.controlsEl.style.display = 'none';
     }
     if (this.guestControlsEl) {
       this.guestControlsEl.style.display = 'none';
     }
+
+    if (this.announcerBanner && this.announcerIcon && this.announcerText) {
+      if (this.endReason === 'mine_hit') {
+        this.announcerBanner.className = 'reveal-announcer-banner banner-mine-hit';
+        this.announcerIcon.textContent = '💥';
+        this.announcerText.textContent = '地雷が踏まれました！このラウンド即終了！！';
+      } else if (this.endReason === 'only_mines_left') {
+        this.announcerBanner.className = 'reveal-announcer-banner all-finished';
+        this.announcerIcon.textContent = '🛡️';
+        this.announcerText.textContent = '完全クリア！！残りの未公開カードはすべて地雷でした！';
+        if (this.confetti) {
+          this.confetti.start(140, 3500);
+        }
+      } else if (this.endReason === 'quick_end' || this.endReason === 'hunter_end' || this.endReason === 'solo_end') {
+        this.announcerBanner.className = 'reveal-announcer-banner all-finished';
+        this.announcerIcon.textContent = '🎉';
+        this.announcerText.textContent = 'すべてのワードがオープンしました！ラウンド結果を確認しましょう！';
+      } else {
+        this.announcerBanner.className = 'reveal-announcer-banner all-finished';
+        this.announcerIcon.textContent = '✅';
+        this.announcerText.textContent = `地雷なし！全員生還！！ 残り未公開 ${this.remainingUnopenedCount} 枚でターン ${this.turnNumber + 1} へ続行します！`;
+      }
+    }
+
     if (this.finishedCard) {
       this.finishedCard.style.display = 'block';
       this.finishedCard.classList.add('animate-fade-in-up');
+
+      if (this.finishedIconEl && this.finishedTextEl) {
+        if (this.endReason === 'mine_hit') {
+          this.finishedIconEl.textContent = '💥';
+          this.finishedTextEl.textContent = '地雷爆発によりラウンド終了！全ワードの正体を確認しよう';
+        } else if (this.endReason === 'only_mines_left') {
+          this.finishedIconEl.textContent = '🛡️';
+          this.finishedTextEl.textContent = '地雷のみ残して完全クリア！お見事！';
+        } else if (this.endReason === 'quick_end' || this.endReason === 'hunter_end' || this.endReason === 'solo_end') {
+          this.finishedIconEl.textContent = '🎉';
+          this.finishedTextEl.textContent = 'すべてのワードがオープンしました！';
+        } else {
+          this.finishedIconEl.textContent = '🔥';
+          this.finishedTextEl.textContent = `生存成功！次はターン ${this.turnNumber + 1}（残り ${this.remainingUnopenedCount} 枚）`;
+        }
+      }
+
+      if (this.btnGoResult) {
+        this.btnGoResult.style.display = this.canControl ? 'flex' : 'none';
+        if (this.endReason === null) {
+          this.btnGoResult.textContent = `▶ ターン ${this.turnNumber + 1} へ進む ➔`;
+          this.btnGoResult.className = 'btn btn-primary btn-block btn-lg btn-pulse';
+        } else {
+          this.btnGoResult.textContent = '📊 ラウンド結果を見る（全ワード公開） ➔';
+          this.btnGoResult.className = 'btn btn-success btn-block btn-lg btn-pulse';
+        }
+      }
+
+      if (this.finishedGuestWaitEl) {
+        this.finishedGuestWaitEl.style.display = this.canControl ? 'none' : 'block';
+      }
     }
   }
 
@@ -482,14 +635,20 @@ export class MineRevealManager {
     if (!this.announcerBanner || !this.announcerIcon || !this.announcerText) return;
     this.announcerBanner.className = 'reveal-announcer-banner waiting-step';
     this.announcerIcon.textContent = '🥁';
-    this.announcerText.textContent = '誰がどのワードを選んだかが出揃いました！カードをめくって正体を暴きましょう！';
+    if (this.gameMode === GAME_MODES.SURVIVAL) {
+      this.announcerText.textContent = `ターン ${this.turnNumber} で選ばれた ${this.orderedSteps.length} 枚を開きます！地雷がなければ続行！`;
+    } else if (this.gameMode === GAME_MODES.HUNTER) {
+      this.announcerText.textContent = '地雷当てモード！カードをめくって主役の「💣 地雷」を当てたのは誰だ！？';
+    } else {
+      this.announcerText.textContent = '高速モード！カードをめくって一発勝負の結果を発表しましょう！';
+    }
   }
 
   updateControlsUI() {
     if (!this.btnNext) return;
     const nextIdx = this.getNextUnrevealedIndex();
     if (nextIdx !== null && !this.isFinished) {
-      const nextItem = this.itemBreakdown[nextIdx];
+      const nextItem = this.turnItems[nextIdx];
       this.btnNext.style.display = '';
       this.btnNext.disabled = false;
       this.btnNext.textContent = `▶ 「${nextItem.text}」をめくる`;

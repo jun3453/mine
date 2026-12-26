@@ -5,14 +5,19 @@
 import { HostPeerManager, GuestPeerManager, createEmptyStats } from './p2p.js';
 import {
   WORD_ROLES,
-  SCORING_RULES,
+  GAME_MODES,
+  GAME_MODE_META,
+  SCORING_RULES_BY_MODE,
+  LIVE_REACTIONS,
+  MAX_COMMENT_LENGTH,
+  MAX_REASON_LENGTH,
   THEME_EXAMPLES,
   MIN_ITEMS,
   MAX_ITEMS
 } from './config.js';
 import {
   validateHostAssignments,
-  calculateRoundResults,
+  evaluateTurn,
   calculateSpecialAwards
 } from './scoring.js';
 import { fetchItemImage, openImageSearchWindow } from './image-fetcher.js';
@@ -57,6 +62,12 @@ const btnHostEnterLobby = document.getElementById('btn-host-enter-lobby');
 const lobbyPlayerList = document.getElementById('lobby-player-list');
 const playerCountEl = document.getElementById('player-count');
 const lobbyReadySummary = document.getElementById('lobby-ready-summary');
+const lobbyModeRoleBadge = document.getElementById('lobby-mode-role-badge');
+const btnModeSurvival = document.getElementById('btn-mode-survival');
+const btnModeQuick = document.getElementById('btn-mode-quick');
+const btnModeHunter = document.getElementById('btn-mode-hunter');
+const lobbyModeDesc = document.getElementById('lobby-mode-desc');
+const lobbyModePayoutPreview = document.getElementById('lobby-mode-payout-preview');
 const hostGameControls = document.getElementById('host-game-controls');
 const guestWaitingPanel = document.getElementById('guest-waiting-panel');
 const btnStartGame = document.getElementById('btn-start-game');
@@ -85,6 +96,8 @@ const prefixHintText = document.getElementById('prefix-hint-text');
 
 // プレイ画面
 const playingRoundBadge = document.getElementById('playing-round-badge');
+const playingTurnBadge = document.getElementById('playing-turn-badge');
+const playingModeBadge = document.getElementById('playing-mode-badge');
 const playingHostBadge = document.getElementById('playing-host-badge');
 const playingThemeTitle = document.getElementById('playing-theme-title');
 const playingThemeCreator = document.getElementById('playing-theme-creator');
@@ -110,6 +123,7 @@ const payoutFavVal = document.getElementById('payout-fav-val');
 const payoutNormalVal = document.getElementById('payout-normal-val');
 const payoutMineVal = document.getElementById('payout-mine-val');
 const guesserWordGrid = document.getElementById('guesser-word-grid');
+const inputGuesserComment = document.getElementById('input-guesser-comment');
 
 const btnSubmitAction = document.getElementById('btn-submit-action');
 const btnEditAgainAction = document.getElementById('btn-edit-again-action');
@@ -125,6 +139,8 @@ const btnForceSkipRound = document.getElementById('btn-force-skip-round');
 const revealFlashOverlay = document.getElementById('reveal-flash-overlay');
 const revealStageContainer = document.getElementById('reveal-stage-container');
 const revealRoundBadge = document.getElementById('reveal-round-badge');
+const revealTurnBadge = document.getElementById('reveal-turn-badge');
+const revealModeBadge = document.getElementById('reveal-mode-badge');
 const revealHostNameTitle = document.getElementById('reveal-host-name-title');
 const revealThemeTitle = document.getElementById('reveal-theme-title');
 const revealAnnouncerBanner = document.getElementById('reveal-announcer-banner');
@@ -138,6 +154,9 @@ const revealNoticeHostName = document.getElementById('reveal-notice-hostname');
 const btnRevealNext = document.getElementById('btn-reveal-next');
 const btnRevealSkip = document.getElementById('btn-reveal-skip');
 const revealFinishedActionCard = document.getElementById('reveal-finished-action-card');
+const revealFinishedIcon = document.getElementById('reveal-finished-icon');
+const revealFinishedText = document.getElementById('reveal-finished-text');
+const revealFinishedGuestWait = document.getElementById('reveal-finished-guest-wait');
 const btnRevealGoResult = document.getElementById('btn-reveal-go-result');
 const revealConfettiCanvas = document.getElementById('reveal-confetti-canvas');
 
@@ -168,6 +187,8 @@ const finalRevealWinnerText = document.getElementById('final-reveal-winner-text'
 const btnFinalBackLobby = document.getElementById('btn-final-back-lobby');
 const finalConfettiCanvas = document.getElementById('final-confetti-canvas');
 
+const reactionStage = document.getElementById('reaction-stage');
+const reactionDock = document.getElementById('reaction-dock');
 const toastContainer = document.getElementById('toast-container');
 
 // アプリケーション状態
@@ -175,6 +196,7 @@ let currentRole = null; // 'host' | 'guest'
 let myPeerId = null;
 let myName = '';
 let isReady = false;
+let selectedGameMode = GAME_MODES.SURVIVAL;
 let hostPeer = null;
 let guestPeer = null;
 
@@ -183,17 +205,29 @@ let roundPlan = [];
 let currentRoundIndex = 0;
 let hostSubmittedThisRound = false;
 let hostActionThisRound = null;
-let roundFinalized = false;
+let turnFinalized = false;
+let hostTurnNumber = 1;
+let roundHostAssignments = null; // string[] | null
+let roundHostReasons = []; // string[]
+let roundOpenedIndices = []; // number[]
+let roundOpenedHistory = new Map(); // itemIndex -> { turnNumber, pickers }
+let roundPlayerHistory = new Map(); // peerId -> { playerName, roundScore, turns: [] }
+let latestTurnEval = null;
 
 // 現在のラウンド情報 (全員)
 let currentRoundInfo = null;
-let currentResultPayload = null;
+let currentTurnNumber = 1;
+let openedCardsMap = {}; // { [itemIndex]: role }
+let currentTurnRevealPayload = null;
+let currentRoundResultPayload = null;
 let isMyActionSubmitted = false;
 
 // プレイ中の自分の入力状態
 let hostAssignments = []; // string[] ('normal' | 'mine' | 'favorite')
+let hostReasons = []; // string[]
 let guesserSelectedIndex = null; // number | null
 let guesserIsBoost = false;
+let lastReactionSentAt = 0;
 
 let mineRevealManager = null;
 let finalRevealManager = null;
@@ -211,7 +245,79 @@ function showScreen(screenKey) {
       el.classList.remove('active');
     }
   });
+
+  const showReactionBar = screenKey === 'reveal' || screenKey === 'result' || screenKey === 'finalReveal';
+  if (reactionDock) {
+    reactionDock.style.display = showReactionBar ? 'flex' : 'none';
+  }
+  document.body.classList.toggle('has-reaction-dock', showReactionBar);
+
   window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function spawnFloatingReaction({ emoji, label, senderName }) {
+  if (!reactionStage) return;
+  while (reactionStage.childElementCount >= 35) {
+    reactionStage.firstElementChild?.remove();
+  }
+
+  const bubble = document.createElement('div');
+  bubble.className = 'reaction-float-bubble';
+  const leftPercent = 8 + Math.random() * 78;
+  bubble.style.left = `${leftPercent}%`;
+
+  const emojiEl = document.createElement('span');
+  emojiEl.className = 'reaction-float-emoji';
+  emojiEl.textContent = emoji || '😂';
+
+  const labelEl = document.createElement('span');
+  labelEl.textContent = label || '';
+
+  bubble.appendChild(emojiEl);
+  if (label) bubble.appendChild(labelEl);
+
+  if (senderName) {
+    const senderEl = document.createElement('span');
+    senderEl.className = 'reaction-float-sender';
+    senderEl.textContent = senderName;
+    bubble.appendChild(senderEl);
+  }
+
+  reactionStage.appendChild(bubble);
+  setTimeout(() => {
+    bubble.remove();
+  }, 2400);
+}
+
+function renderReactionDock() {
+  if (!reactionDock) return;
+  reactionDock.innerHTML = '';
+
+  LIVE_REACTIONS.forEach((rx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-reaction';
+    btn.textContent = `${rx.emoji} ${rx.label}`;
+    btn.addEventListener('click', () => {
+      const now = Date.now();
+      if (now - lastReactionSentAt < 180) return;
+      lastReactionSentAt = now;
+
+      const payload = {
+        id: rx.id,
+        emoji: rx.emoji,
+        label: rx.label,
+        senderName: myName || 'プレイヤー'
+      };
+      spawnFloatingReaction(payload);
+      if (currentRole === 'host' && hostPeer) {
+        hostPeer.sendLiveReaction(payload);
+      } else if (currentRole === 'guest' && guestPeer) {
+        guestPeer.sendLiveReaction(payload);
+      }
+    });
+    reactionDock.appendChild(btn);
+  });
 }
 
 function showToast(message, type = 'info', duration = 3400) {
@@ -484,7 +590,57 @@ function setThemeFormDisabled(disabled) {
 // ロビー表示更新
 // ==================================================
 
-function renderLobbyPlayers(players) {
+function renderGameModeUI(mode) {
+  const activeMode = GAME_MODE_META[mode] ? mode : GAME_MODES.SURVIVAL;
+  selectedGameMode = activeMode;
+  const meta = GAME_MODE_META[activeMode];
+  const rules = SCORING_RULES_BY_MODE[activeMode];
+  const isHost = currentRole === 'host';
+
+  if (lobbyModeRoleBadge) {
+    lobbyModeRoleBadge.textContent = isHost ? '👑 ホストが選択可能' : '🔒 ホストが設定中';
+  }
+
+  const modeBtns = [btnModeSurvival, btnModeQuick, btnModeHunter];
+  modeBtns.forEach((btn) => {
+    if (!btn) return;
+    const isSel = btn.dataset.mode === activeMode;
+    btn.classList.toggle('is-selected', isSel);
+    btn.classList.toggle('is-readonly', !isHost);
+    btn.disabled = !isHost;
+  });
+
+  if (lobbyModeDesc) {
+    lobbyModeDesc.textContent = meta.description;
+  }
+
+  if (lobbyModePayoutPreview && rules) {
+    lobbyModePayoutPreview.innerHTML = '';
+    const items = activeMode === GAME_MODES.HUNTER
+      ? [
+          `💣地雷(目標): +${rules.normal.mine} / 🔥+${rules.boost.mine}`,
+          `⚪普通: ${rules.normal.normal} / 🔥${rules.boost.normal}`,
+          `💖好き(逆地雷): ${rules.normal.favorite} / 🔥${rules.boost.favorite}`
+        ]
+      : [
+          `💖好き: +${rules.normal.favorite} / 🔥+${rules.boost.favorite}`,
+          `⚪普通: +${rules.normal.normal} / 🔥${rules.boost.normal}`,
+          `💣地雷: ${rules.normal.mine} / 🔥${rules.boost.mine}`
+        ];
+    items.forEach((txt) => {
+      const span = document.createElement('span');
+      span.textContent = txt;
+      lobbyModePayoutPreview.appendChild(span);
+    });
+  }
+}
+
+function renderLobbyPlayers(players, gameModeFromHost = null) {
+  if (gameModeFromHost) {
+    renderGameModeUI(gameModeFromHost);
+  } else {
+    renderGameModeUI(selectedGameMode);
+  }
   if (!lobbyPlayerList) return;
   lobbyPlayerList.innerHTML = '';
   if (playerCountEl) playerCountEl.textContent = String(players.length);
@@ -582,6 +738,7 @@ function buildRoundPlan() {
     plan.push({
       roundNumber: i + 1,
       totalRounds: shuffledPlayers.length,
+      gameMode: hostPeer.gameMode || GAME_MODES.SURVIVAL,
       roundHostId: roundHost.id,
       roundHostName: roundHost.name,
       theme: themeObj.theme,
@@ -597,48 +754,66 @@ function buildRoundPlan() {
 
 function startRoundAtIndex(index) {
   currentRoundIndex = index;
-  roundFinalized = false;
+  turnFinalized = false;
   hostSubmittedThisRound = false;
   hostActionThisRound = null;
+  hostTurnNumber = 1;
+  roundHostAssignments = null;
+  roundHostReasons = [];
+  roundOpenedIndices = [];
+  roundOpenedHistory = new Map();
+  roundPlayerHistory = new Map();
+  latestTurnEval = null;
 
   const roundInfo = roundPlan[index];
   if (!roundInfo) return;
 
   hostPeer.startRound(roundInfo);
   onRoundStartClient(roundInfo);
-  hostPeer.broadcastSubmissionStatus(roundInfo.roundHostId, false);
-  renderSubmissionStatusList(hostPeer.getSubmissionStatusList(roundInfo.roundHostId, false));
+  hostPeer.broadcastSubmissionStatus(roundInfo.roundHostId, false, true);
+  renderSubmissionStatusList(hostPeer.getSubmissionStatusList(roundInfo.roundHostId, false, true));
 }
 
 function checkAndProceedToReveal(force = false) {
-  if (currentRole !== 'host' || roundFinalized || !currentRoundInfo) return;
+  if (currentRole !== 'host' || turnFinalized || !currentRoundInfo) return;
 
   const roundHostId = currentRoundInfo.roundHostId;
   const isRoomHostRoundHost = roundHostId === hostPeer.myPeerId;
+  const isFirstTurn = hostTurnNumber === 1;
 
-  // 主役の提出データを取得
-  let hostAssignmentsData = null;
-  if (isRoomHostRoundHost) {
-    if (hostSubmittedThisRound && hostActionThisRound && hostActionThisRound.role === 'host') {
-      hostAssignmentsData = hostActionThisRound.assignments;
+  if (isFirstTurn) {
+    let hostAssignmentsData = null;
+    let hostReasonsData = [];
+    if (isRoomHostRoundHost) {
+      if (hostSubmittedThisRound && hostActionThisRound && hostActionThisRound.role === 'host') {
+        hostAssignmentsData = hostActionThisRound.assignments;
+        hostReasonsData = hostActionThisRound.reasons || [];
+      }
+    } else {
+      const p = hostPeer.players.get(roundHostId);
+      if (p && p.submitted && p.action && p.action.role === 'host') {
+        hostAssignmentsData = p.action.assignments;
+        hostReasonsData = p.action.reasons || [];
+      }
     }
-  } else {
-    const p = hostPeer.players.get(roundHostId);
-    if (p && p.submitted && p.action && p.action.role === 'host') {
-      hostAssignmentsData = p.action.assignments;
-    }
-  }
 
-  if (!force) {
-    if (!hostPeer.areAllSubmissionsReceived(hostSubmittedThisRound)) return;
+    if (!force) {
+      if (!hostPeer.areAllSubmissionsReceived(hostSubmittedThisRound, roundHostId, true)) return;
+    } else {
+      if (!hostAssignmentsData) {
+        showToast('主役がまだ地雷・好きを設定していないためオープンへ進めません。「ラウンドをスキップ」を使用してください。', 'warning', 4500);
+        return;
+      }
+    }
+    roundHostAssignments = [...hostAssignmentsData];
+    roundHostReasons = [...hostReasonsData];
   } else {
-    if (!hostAssignmentsData) {
-      showToast('主役がまだ地雷・好きを設定していないためオープンへ進めません。「ラウンドをスキップ」を使用してください。', 'warning', 4500);
+    if (!force && !hostPeer.areAllSubmissionsReceived(hostSubmittedThisRound, roundHostId, false)) {
       return;
     }
   }
 
-  roundFinalized = true;
+  turnFinalized = true;
 
   // 予想側プレイヤーリストを構築
   const guessers = [];
@@ -660,14 +835,20 @@ function checkAndProceedToReveal(force = false) {
     });
   }
 
-  const { playerResults, itemBreakdown } = calculateRoundResults(
+  const roundMode = currentRoundInfo.gameMode || GAME_MODES.SURVIVAL;
+  const evalRes = evaluateTurn(
     currentRoundInfo.items,
-    hostAssignmentsData,
-    guessers
+    roundHostAssignments,
+    roundOpenedIndices,
+    guessers,
+    roundMode,
+    roundHostReasons
   );
+  latestTurnEval = evalRes;
+  roundOpenedIndices = evalRes.nextOpenedIndices;
 
-  // 累計スコアと統計を更新
-  playerResults.forEach((res) => {
+  // 累計スコア・統計・ラウンド履歴を更新
+  evalRes.turnPlayerResults.forEach((res) => {
     const isMe = res.peerId === hostPeer.myPeerId;
     const statsTarget = isMe ? hostPeer.myStats : hostPeer.players.get(res.peerId)?.stats;
     if (isMe) {
@@ -679,28 +860,138 @@ function checkAndProceedToReveal(force = false) {
 
     if (statsTarget && res.outcome !== 'none') {
       statsTarget.roundsGuessed += 1;
-      if (res.isMineHit) statsTarget.mineHits += 1;
-      if (res.outcome === 'boost_mine') statsTarget.boostMineHits += 1;
-      if (res.outcome === 'boost_favorite') statsTarget.boostFavoriteHits += 1;
-      if (res.isFavoriteHit) statsTarget.favoriteHits += 1;
-      if (res.outcome === 'boost_normal') statsTarget.boostNormalMisses += 1;
+      if (roundMode === GAME_MODES.HUNTER) {
+        if (res.isMineHit) statsTarget.hunterHits = (statsTarget.hunterHits || 0) + 1;
+        if (res.outcome === 'boost_mine') statsTarget.boostHunterHits = (statsTarget.boostHunterHits || 0) + 1;
+        if (res.isFavoriteHit) statsTarget.mineHits += 1;
+        if (res.outcome === 'boost_favorite') statsTarget.boostMineHits += 1;
+        if (res.outcome === 'boost_normal') statsTarget.boostNormalMisses += 1;
+      } else {
+        if (res.isMineHit) statsTarget.mineHits += 1;
+        if (res.outcome === 'boost_mine') statsTarget.boostMineHits += 1;
+        if (res.outcome === 'boost_favorite') statsTarget.boostFavoriteHits += 1;
+        if (res.isFavoriteHit) statsTarget.favoriteHits += 1;
+        if (res.outcome === 'boost_normal') statsTarget.boostNormalMisses += 1;
+      }
+    }
+
+    if (!roundPlayerHistory.has(res.peerId)) {
+      roundPlayerHistory.set(res.peerId, {
+        peerId: res.peerId,
+        playerName: res.playerName,
+        roundScore: 0,
+        turns: []
+      });
+    }
+    const ph = roundPlayerHistory.get(res.peerId);
+    ph.roundScore += res.score;
+    ph.turns.push({
+      turnNumber: hostTurnNumber,
+      chosenWord: res.chosenWord,
+      isBoost: res.isBoost,
+      comment: res.comment,
+      score: res.score,
+      badgeText: res.badgeText,
+      isMineHit: res.isMineHit,
+      isFavoriteHit: res.isFavoriteHit,
+      isDangerHit: res.isDangerHit,
+      isJackpotHit: res.isJackpotHit
+    });
+  });
+
+  evalRes.turnItems.forEach((item) => {
+    if (item.status === 'picked_this_turn') {
+      roundOpenedHistory.set(item.itemIndex, {
+        turnNumber: hostTurnNumber,
+        pickers: item.pickers
+      });
     }
   });
 
-  const resultPayload = {
+  const turnRevealPayload = {
+    turnNumber: hostTurnNumber,
     roundNumber: currentRoundInfo.roundNumber,
     totalRounds: currentRoundInfo.totalRounds,
+    gameMode: roundMode,
     roundHostId: currentRoundInfo.roundHostId,
     roundHostName: currentRoundInfo.roundHostName,
     theme: currentRoundInfo.theme,
     imageMode: currentRoundInfo.imageMode,
     itemImages: currentRoundInfo.itemImages,
-    playerResults,
-    itemBreakdown
+    turnItems: evalRes.turnItems,
+    pickedIndicesThisTurn: evalRes.pickedIndicesThisTurn,
+    revealOrderIndices: evalRes.revealOrderIndices,
+    remainingUnopenedCount: evalRes.remainingUnopenedCount,
+    endReason: evalRes.endReason,
+    shouldEndRound: evalRes.shouldEndRound
   };
 
-  hostPeer.startReveal(resultPayload);
-  onRevealStartClient(resultPayload);
+  hostPeer.startReveal(turnRevealPayload);
+  onRevealStartClient(turnRevealPayload);
+}
+
+function onRevealAdvanceHost() {
+  if (currentRole !== 'host' || !latestTurnEval || !currentRoundInfo) return;
+
+  if (!latestTurnEval.shouldEndRound) {
+    // 同じお題で次ターンへ継続！
+    hostTurnNumber += 1;
+    turnFinalized = false;
+    hostSubmittedThisRound = false;
+    hostActionThisRound = null;
+
+    const openedCards = roundOpenedIndices.map((itemIndex) => ({
+      itemIndex,
+      role: roundHostAssignments[itemIndex] || WORD_ROLES.NORMAL
+    }));
+
+    const turnPayload = {
+      turnNumber: hostTurnNumber,
+      openedCards
+    };
+    hostPeer.startTurn(turnPayload);
+    onTurnStartClient(turnPayload);
+    hostPeer.broadcastSubmissionStatus(currentRoundInfo.roundHostId, false, false);
+    renderSubmissionStatusList(hostPeer.getSubmissionStatusList(currentRoundInfo.roundHostId, false, false));
+  } else {
+    finalizeAndShowRoundResult();
+  }
+}
+
+function finalizeAndShowRoundResult() {
+  const playerResults = Array.from(roundPlayerHistory.values()).sort((a, b) => b.roundScore - a.roundScore);
+  const fullItemBreakdown = currentRoundInfo.items.map((text, itemIndex) => {
+    const hist = roundOpenedHistory.get(itemIndex);
+    const role = roundHostAssignments[itemIndex] || WORD_ROLES.NORMAL;
+    const rawReason =
+      role === WORD_ROLES.MINE || role === WORD_ROLES.FAVORITE
+        ? (roundHostReasons[itemIndex] || '').trim().slice(0, MAX_REASON_LENGTH)
+        : '';
+    return {
+      itemIndex,
+      text,
+      role,
+      reason: rawReason,
+      openedTurn: hist ? hist.turnNumber : null,
+      pickers: hist ? hist.pickers : []
+    };
+  });
+
+  const roundResultPayload = {
+    roundNumber: currentRoundInfo.roundNumber,
+    totalRounds: currentRoundInfo.totalRounds,
+    gameMode: currentRoundInfo.gameMode || GAME_MODES.SURVIVAL,
+    roundHostId: currentRoundInfo.roundHostId,
+    roundHostName: currentRoundInfo.roundHostName,
+    theme: currentRoundInfo.theme,
+    totalTurns: hostTurnNumber,
+    endReason: latestTurnEval.endReason,
+    playerResults,
+    itemBreakdown: fullItemBreakdown
+  };
+
+  hostPeer.showRoundResult(roundResultPayload);
+  onRoundResultShowClient(roundResultPayload);
 }
 
 // ==================================================
@@ -709,15 +1000,32 @@ function checkAndProceedToReveal(force = false) {
 
 function onRoundStartClient(roundInfo) {
   currentRoundInfo = roundInfo;
-  currentResultPayload = null;
+  currentTurnNumber = 1;
+  openedCardsMap = {};
+  currentTurnRevealPayload = null;
+  currentRoundResultPayload = null;
   isMyActionSubmitted = false;
 
-  const isRoundHost = roundInfo.roundHostId === myPeerId;
   hostAssignments = roundInfo.items.map(() => WORD_ROLES.NORMAL);
+  hostReasons = roundInfo.items.map(() => '');
   guesserSelectedIndex = null;
   guesserIsBoost = false;
+  if (inputGuesserComment) {
+    inputGuesserComment.value = '';
+    inputGuesserComment.disabled = false;
+  }
+
+  const mode = roundInfo.gameMode || GAME_MODES.SURVIVAL;
+  const meta = GAME_MODE_META[mode] || GAME_MODE_META[GAME_MODES.SURVIVAL];
 
   playingRoundBadge.textContent = `ROUND ${roundInfo.roundNumber} / ${roundInfo.totalRounds}`;
+  if (playingTurnBadge) {
+    playingTurnBadge.style.display = mode === GAME_MODES.SURVIVAL ? 'inline-flex' : 'none';
+    playingTurnBadge.textContent = 'TURN 1';
+  }
+  if (playingModeBadge) {
+    playingModeBadge.textContent = meta.shortName;
+  }
   playingHostBadge.textContent = `👑 主役: ${roundInfo.roundHostName}`;
   playingThemeTitle.textContent = roundInfo.theme;
   playingThemeCreator.textContent = `💡 出題者: ${roundInfo.creatorName}`;
@@ -729,17 +1037,73 @@ function onRoundStartClient(roundInfo) {
     playingSearchPrefixBadge.style.display = 'none';
   }
 
+  renderPlayingTurnState();
+  if (hostPlayingControls) {
+    hostPlayingControls.style.display = currentRole === 'host' ? 'block' : 'none';
+  }
+
+  showScreen('playing');
+}
+
+function onTurnStartClient(turnPayload) {
+  if (!currentRoundInfo || !turnPayload) return;
+  currentTurnNumber = turnPayload.turnNumber || (currentTurnNumber + 1);
+  openedCardsMap = {};
+  (turnPayload.openedCards || []).forEach((c) => {
+    openedCardsMap[c.itemIndex] = c.role;
+  });
+
+  guesserSelectedIndex = null;
+  guesserIsBoost = false;
+  if (inputGuesserComment) {
+    inputGuesserComment.value = '';
+    inputGuesserComment.disabled = false;
+  }
+  const isRoundHost = currentRoundInfo.roundHostId === myPeerId;
+  // ターン2以降の主役は設定変更不可の観戦モード（自動提出済み扱い）
+  isMyActionSubmitted = isRoundHost;
+
+  if (playingTurnBadge) playingTurnBadge.textContent = `TURN ${currentTurnNumber}`;
+  renderPlayingTurnState();
+  showScreen('playing');
+}
+
+function renderPlayingTurnState() {
+  if (!currentRoundInfo) return;
+  const isRoundHost = currentRoundInfo.roundHostId === myPeerId;
+  const isFirstTurn = currentTurnNumber === 1;
+  const mode = currentRoundInfo.gameMode || GAME_MODES.SURVIVAL;
+
   if (isRoundHost) {
     playingRoleBanner.className = 'role-action-banner role-host';
-    playingRoleMainText.textContent = 'あなたが主役です！地雷と好きなワードを仕込んでください！';
-    playingRoleSubText.textContent = '地雷は1個以上必須（全部地雷はNG）。好きは0個でもOK！個数は相手に非公開です。';
+    if (isFirstTurn) {
+      playingRoleMainText.textContent = mode === GAME_MODES.HUNTER
+        ? 'あなたが主役です！相手に当てられないよう地雷を隠してください！'
+        : 'あなたが主役です！地雷と好きなワードを仕込んでください！';
+      playingRoleSubText.textContent = '地雷は1個以上必須（全部地雷はNG）。好きは0個でもOK！個数は相手に非公開です。';
+    } else {
+      playingRoleMainText.textContent = `👑 ターン ${currentTurnNumber} 観戦中！`;
+      playingRoleSubText.textContent = 'みんながあなたの地雷を避けきれるか見守りましょう！';
+    }
     hostSetupPanel.style.display = 'block';
     guesserPickPanel.style.display = 'none';
     renderHostWordGrid();
   } else {
     playingRoleBanner.className = 'role-action-banner role-guesser';
-    playingRoleMainText.textContent = `${roundInfo.roundHostName} さんの地雷を避けてワードを1つ選べ！`;
-    playingRoleSubText.textContent = '自信があるなら「🔥 好きな奴倍率ボタン」をONにして高得点を狙おう！';
+    if (mode === GAME_MODES.HUNTER) {
+      playingRoleMainText.textContent = `🎯 地雷当て！${currentRoundInfo.roundHostName} さんの「💣 地雷」を当てろ！`;
+      playingRoleSubText.textContent = '主役の地雷を当てれば高得点！逆に「💖 好き」を選ぶと大減点！';
+    } else if (mode === GAME_MODES.QUICK) {
+      playingRoleMainText.textContent = `⚡ 高速1ターン勝負！${currentRoundInfo.roundHostName} さんの地雷を避けろ！`;
+      playingRoleSubText.textContent = '自信があるなら「🔥 好きな奴倍率ボタン」をONにして一発高得点を狙おう！';
+    } else if (isFirstTurn) {
+      playingRoleMainText.textContent = `${currentRoundInfo.roundHostName} さんの地雷を避けてワードを1つ選べ！`;
+      playingRoleSubText.textContent = '選ばれたワードだけが開き、地雷がなければ次ターンへ続行します！';
+    } else {
+      const remainingCount = currentRoundInfo.items.length - Object.keys(openedCardsMap).length;
+      playingRoleMainText.textContent = `🔥 サバイバル続行！ターン ${currentTurnNumber}（残り ${remainingCount} 枚）`;
+      playingRoleSubText.textContent = 'まだ開いていないワードから1つ選べ！（残りが地雷だけになれば完全クリア！）';
+    }
     hostSetupPanel.style.display = 'none';
     guesserPickPanel.style.display = 'block';
     updateBoostUI();
@@ -747,11 +1111,6 @@ function onRoundStartClient(roundInfo) {
   }
 
   updateSubmitControlsUI();
-  if (hostPlayingControls) {
-    hostPlayingControls.style.display = currentRole === 'host' ? 'block' : 'none';
-  }
-
-  showScreen('playing');
 }
 
 function renderHostWordGrid() {
@@ -763,16 +1122,19 @@ function renderHostWordGrid() {
 
   currentRoundInfo.items.forEach((word, idx) => {
     const role = hostAssignments[idx] || WORD_ROLES.NORMAL;
+    const isAlreadyOpened = Object.prototype.hasOwnProperty.call(openedCardsMap, idx);
     const card = document.createElement('div');
     card.className = `word-choice-card host-role-${role}`;
     if (isMyActionSubmitted) card.classList.add('is-locked');
+    if (isAlreadyOpened) card.classList.add('is-already-opened');
 
     // ヘッダー行（現在の役割バッジ＋検索）
     const headerRow = document.createElement('div');
     headerRow.className = 'word-card-header-row';
     const badge = document.createElement('span');
     badge.className = 'word-card-badge';
-    badge.textContent = role === WORD_ROLES.MINE ? '💣 地雷' : role === WORD_ROLES.FAVORITE ? '💖 好き' : '⚪ 普通';
+    const roleLabel = role === WORD_ROLES.MINE ? '💣 地雷' : role === WORD_ROLES.FAVORITE ? '💖 好き' : '⚪ 普通';
+    badge.textContent = isAlreadyOpened ? `${roleLabel} (公開済)` : roleLabel;
 
     const searchBtn = document.createElement('button');
     searchBtn.type = 'button';
@@ -840,6 +1202,29 @@ function renderHostWordGrid() {
 
     card.appendChild(quickBtns);
 
+    if (role === WORD_ROLES.MINE || role === WORD_ROLES.FAVORITE) {
+      const reasonWrap = document.createElement('div');
+      reasonWrap.className = 'host-reason-input-wrap';
+      const reasonInput = document.createElement('input');
+      reasonInput.type = 'text';
+      reasonInput.className = 'host-reason-input';
+      reasonInput.maxLength = MAX_REASON_LENGTH;
+      reasonInput.placeholder = role === WORD_ROLES.MINE
+        ? '💣 地雷の理由メモ (任意)'
+        : '💖 好きな理由メモ (任意)';
+      reasonInput.value = hostReasons[idx] || '';
+      reasonInput.disabled = isMyActionSubmitted;
+
+      ['click', 'mousedown', 'keydown'].forEach((evtName) => {
+        reasonInput.addEventListener(evtName, (e) => e.stopPropagation());
+      });
+      reasonInput.addEventListener('input', (e) => {
+        hostReasons[idx] = e.target.value;
+      });
+      reasonWrap.appendChild(reasonInput);
+      card.appendChild(reasonWrap);
+    }
+
     // カード本体クリックでも循環切替
     card.addEventListener('click', () => {
       if (isMyActionSubmitted) return;
@@ -871,33 +1256,64 @@ function renderHostWordGrid() {
 
 function updateBoostUI() {
   if (!boostControlPanel || !btnBoostToggle) return;
+  const mode = (currentRoundInfo && currentRoundInfo.gameMode) || GAME_MODES.SURVIVAL;
+  const meta = GAME_MODE_META[mode] || GAME_MODE_META[GAME_MODES.SURVIVAL];
+  const modeRules = SCORING_RULES_BY_MODE[mode] || SCORING_RULES_BY_MODE[GAME_MODES.SURVIVAL];
+  const rules = guesserIsBoost ? modeRules.boost : modeRules.normal;
+
   boostControlPanel.classList.toggle('is-boost-on', guesserIsBoost);
   btnBoostToggle.setAttribute('aria-pressed', guesserIsBoost ? 'true' : 'false');
   btnBoostToggle.disabled = isMyActionSubmitted;
 
-  const rules = guesserIsBoost ? SCORING_RULES.boost : SCORING_RULES.normal;
-  boostStateLabel.textContent = guesserIsBoost ? 'ON 🔥 (ハイリスク・ハイリターン！)' : 'OFF (通常モード)';
-  boostSubLabel.textContent = guesserIsBoost
-    ? '好きなワードで +50点！ ただし普通は0点、地雷は -60点の大惨事！！'
-    : '押してからワードを選ぶと「好き」が +50点に！';
+  const titleEl = btnBoostToggle.querySelector('.boost-title');
+  if (titleEl) {
+    titleEl.innerHTML = '';
+    titleEl.appendChild(document.createTextNode(`${meta.boostButtonTitle}：`));
+    const strong = document.createElement('strong');
+    strong.id = 'boost-state-label';
+    strong.textContent = guesserIsBoost ? 'ON 🔥 (ハイリスク・ハイリターン！)' : 'OFF (通常モード)';
+    titleEl.appendChild(strong);
+  }
 
-  payoutFavVal.textContent = `+${rules.favorite}`;
-  payoutNormalVal.textContent = rules.normal > 0 ? `+${rules.normal}` : '0 (空振り)';
-  payoutMineVal.textContent = `${rules.mine}`;
+  boostSubLabel.textContent = guesserIsBoost ? meta.boostOnSub : meta.boostOffSub;
+
+  if (mode === GAME_MODES.HUNTER) {
+    payoutFavVal.parentElement.firstChild.textContent = '💣地雷(目標): ';
+    payoutFavVal.textContent = `+${rules.mine}`;
+    payoutNormalVal.parentElement.firstChild.textContent = '⚪普通: ';
+    payoutNormalVal.textContent = `${rules.normal}`;
+    payoutMineVal.parentElement.firstChild.textContent = '💖好き(逆地雷): ';
+    payoutMineVal.textContent = `${rules.favorite}`;
+  } else {
+    payoutFavVal.parentElement.firstChild.textContent = '💖好き: ';
+    payoutFavVal.textContent = `+${rules.favorite}`;
+    payoutNormalVal.parentElement.firstChild.textContent = '⚪普通: ';
+    payoutNormalVal.textContent = rules.normal > 0 ? `+${rules.normal}` : '0 (空振り)';
+    payoutMineVal.parentElement.firstChild.textContent = '💣地雷: ';
+    payoutMineVal.textContent = `${rules.mine}`;
+  }
 }
 
 function renderGuesserWordGrid() {
   if (!guesserWordGrid || !currentRoundInfo) return;
   guesserWordGrid.innerHTML = '';
+  if (inputGuesserComment) {
+    inputGuesserComment.disabled = isMyActionSubmitted;
+  }
 
   const isImage = currentRoundInfo.imageMode === 'image';
   const itemImages = currentRoundInfo.itemImages || {};
 
   currentRoundInfo.items.forEach((word, idx) => {
-    const isSelected = guesserSelectedIndex === idx;
+    const isAlreadyOpened = Object.prototype.hasOwnProperty.call(openedCardsMap, idx);
+    const openedRole = openedCardsMap[idx];
+    const isSelected = !isAlreadyOpened && guesserSelectedIndex === idx;
+
     const card = document.createElement('div');
     card.className = 'word-choice-card';
-    if (isSelected) {
+    if (isAlreadyOpened) {
+      card.classList.add('is-already-opened', `role-${openedRole}`);
+    } else if (isSelected) {
       card.classList.add('is-selected');
       if (guesserIsBoost) card.classList.add('is-boosted');
     }
@@ -907,9 +1323,13 @@ function renderGuesserWordGrid() {
     headerRow.className = 'word-card-header-row';
     const badge = document.createElement('span');
     badge.className = 'word-card-badge';
-    badge.textContent = isSelected
-      ? (guesserIsBoost ? '🔥 倍率ONで選択中' : '🎯 選択中')
-      : `#${idx + 1}`;
+    if (isAlreadyOpened) {
+      badge.textContent = openedRole === WORD_ROLES.FAVORITE ? '💖 公開済(好き)' : '✅ 公開済(普通)';
+    } else {
+      badge.textContent = isSelected
+        ? (guesserIsBoost ? '🔥 倍率ONで選択中' : '🎯 選択中')
+        : `#${idx + 1}`;
+    }
 
     const searchBtn = document.createElement('button');
     searchBtn.type = 'button';
@@ -950,7 +1370,7 @@ function renderGuesserWordGrid() {
     card.appendChild(title);
 
     card.addEventListener('click', () => {
-      if (isMyActionSubmitted) return;
+      if (isMyActionSubmitted || isAlreadyOpened) return;
       guesserSelectedIndex = idx;
       renderGuesserWordGrid();
       updateSubmitControlsUI();
@@ -963,8 +1383,19 @@ function renderGuesserWordGrid() {
 function updateSubmitControlsUI() {
   if (!currentRoundInfo) return;
   const isRoundHost = currentRoundInfo.roundHostId === myPeerId;
+  const isFirstTurn = currentTurnNumber === 1;
+
+  if (isRoundHost && !isFirstTurn) {
+    submitStatusMsg.textContent = '👑 主役観戦モード：他のプレイヤーの選択を待っています...';
+    submitStatusMsg.style.display = 'block';
+    btnSubmitAction.style.display = 'none';
+    btnEditAgainAction.style.display = 'none';
+    submitGuideHint.style.display = 'none';
+    return;
+  }
 
   if (isMyActionSubmitted) {
+    submitStatusMsg.textContent = '送信完了！ 他のプレイヤーの選択を待っています...';
     submitStatusMsg.style.display = 'block';
     btnSubmitAction.style.display = 'none';
     btnEditAgainAction.style.display = 'block';
@@ -1034,8 +1465,7 @@ function initRevealManagersIfNeeded() {
       },
       onGoResult: () => {
         if (currentRole === 'host') {
-          hostPeer.revealFinish();
-          showRoundResultScreen();
+          onRevealAdvanceHost();
         } else {
           guestPeer.sendRevealFinish();
         }
@@ -1055,6 +1485,9 @@ function initRevealManagersIfNeeded() {
       btnNext: btnRevealNext,
       btnSkip: btnRevealSkip,
       finishedCard: revealFinishedActionCard,
+      finishedIconEl: revealFinishedIcon,
+      finishedTextEl: revealFinishedText,
+      finishedGuestWaitEl: revealFinishedGuestWait,
       btnGoResult: btnRevealGoResult,
       flashOverlay: revealFlashOverlay
     });
@@ -1096,34 +1529,55 @@ function initRevealManagersIfNeeded() {
   }
 }
 
-function onRevealStartClient(resultPayload) {
-  currentResultPayload = resultPayload;
+function onRevealStartClient(turnRevealPayload) {
+  currentTurnRevealPayload = turnRevealPayload;
   initRevealManagersIfNeeded();
 
-  revealRoundBadge.textContent = `ROUND ${resultPayload.roundNumber} / ${resultPayload.totalRounds}`;
-  revealHostNameTitle.textContent = `${resultPayload.roundHostName} さんの地雷＆好き`;
-  revealThemeTitle.textContent = resultPayload.theme;
+  const mode = turnRevealPayload.gameMode || GAME_MODES.SURVIVAL;
+  const meta = GAME_MODE_META[mode] || GAME_MODE_META[GAME_MODES.SURVIVAL];
 
-  const isRoundHost = resultPayload.roundHostId === myPeerId;
+  revealRoundBadge.textContent = `ROUND ${turnRevealPayload.roundNumber} / ${turnRevealPayload.totalRounds}`;
+  if (revealTurnBadge) {
+    revealTurnBadge.style.display = mode === GAME_MODES.SURVIVAL ? 'inline-flex' : 'none';
+    revealTurnBadge.textContent = `TURN ${turnRevealPayload.turnNumber || 1}`;
+  }
+  if (revealModeBadge) {
+    revealModeBadge.textContent = meta.shortName;
+  }
+  revealHostNameTitle.textContent = `${turnRevealPayload.roundHostName} さんの地雷＆好き`;
+  revealThemeTitle.textContent = turnRevealPayload.theme;
+
+  const isRoundHost = turnRevealPayload.roundHostId === myPeerId;
   const isRoomHost = currentRole === 'host';
   const canControl = isRoundHost || isRoomHost;
   const isRoomHostButNotRoundHost = isRoomHost && !isRoundHost;
 
-  mineRevealManager.initStage(resultPayload, {
+  mineRevealManager.initStage(turnRevealPayload, {
     canControl,
     isRoomHostButNotRoundHost,
-    roundHostName: resultPayload.roundHostName
+    roundHostName: turnRevealPayload.roundHostName
   });
 
   showScreen('reveal');
 }
 
+function onRoundResultShowClient(roundResultPayload) {
+  currentRoundResultPayload = roundResultPayload;
+  showRoundResultScreen();
+}
+
 function showRoundResultScreen() {
-  if (!currentResultPayload) return;
-  const p = currentResultPayload;
+  if (!currentRoundResultPayload) return;
+  const p = currentRoundResultPayload;
+
+  const endBadge =
+    p.endReason === 'mine_hit' ? '💥 地雷爆発で即終了' :
+    p.endReason === 'only_mines_left' ? '🛡️ 地雷のみ残して完全クリア' :
+    p.endReason === 'hunter_end' ? '🎯 地雷当て決着' :
+    p.endReason === 'quick_end' ? '⚡ 高速1ターン決着' : '終了';
 
   resultRoundTitle.textContent = `Round ${p.roundNumber} 結果発表！`;
-  resultRoundSubtitle.textContent = `主役: ${p.roundHostName} / お題: ${p.theme}`;
+  resultRoundSubtitle.textContent = `主役: ${p.roundHostName} / お題: ${p.theme}（全${p.totalTurns}ターン・${endBadge}）`;
 
   // 予想プレイヤーのスコア一覧
   roundScoresContainer.innerHTML = '';
@@ -1134,34 +1588,43 @@ function showRoundResultScreen() {
     roundScoresContainer.appendChild(emptyMsg);
   } else {
     p.playerResults.forEach((res) => {
+      const hasDanger = (res.turns || []).some((t) => t.isDangerHit);
+      const hasJackpot = (res.turns || []).some((t) => t.isJackpotHit);
+
       const row = document.createElement('div');
       row.className = 'score-row';
-      if (res.isMineHit) row.classList.add('is-mine-hit');
-      if (res.isFavoriteHit) row.classList.add('is-fav-hit');
+      if (hasDanger) row.classList.add('is-mine-hit');
+      else if (hasJackpot) row.classList.add('is-fav-hit');
 
       const left = document.createElement('div');
       left.className = 'score-row-left';
       const nameEl = document.createElement('div');
       nameEl.className = 'score-row-name';
       nameEl.textContent = res.playerName;
-      const detailEl = document.createElement('div');
-      detailEl.className = 'score-row-detail';
-      detailEl.textContent = `選択: 「${res.chosenWord}」${res.isBoost ? ' [🔥倍率ON]' : ''}`;
+
+      const historyWrap = document.createElement('div');
+      historyWrap.className = 'score-history-chips';
+      (res.turns || []).forEach((t) => {
+        const chip = document.createElement('span');
+        chip.className = 'history-turn-chip';
+        if (t.isDangerHit) chip.classList.add('is-mine');
+        else if (t.isJackpotHit) chip.classList.add('is-fav');
+        const sign = t.score > 0 ? `+${t.score}` : `${t.score}`;
+        const commentPart = t.comment ? `「${t.comment}」` : '';
+        chip.textContent = `T${t.turnNumber}: ${t.chosenWord}${t.isBoost ? '🔥' : ''} (${sign})${commentPart}`;
+        historyWrap.appendChild(chip);
+      });
+
       left.appendChild(nameEl);
-      left.appendChild(detailEl);
+      left.appendChild(historyWrap);
 
       const right = document.createElement('div');
       right.className = 'score-row-right';
-      const badgeEl = document.createElement('span');
-      badgeEl.className = 'score-outcome-badge';
-      badgeEl.textContent = res.badgeText;
-
       const deltaEl = document.createElement('span');
-      const sign = res.score > 0 ? '+' : '';
-      deltaEl.className = `score-delta ${res.score > 0 ? 'plus' : res.score < 0 ? 'minus' : 'zero'}`;
-      deltaEl.textContent = `${sign}${res.score}点`;
+      const sign = res.roundScore > 0 ? '+' : '';
+      deltaEl.className = `score-delta ${res.roundScore > 0 ? 'plus' : res.roundScore < 0 ? 'minus' : 'zero'}`;
+      deltaEl.textContent = `${sign}${res.roundScore}点`;
 
-      right.appendChild(badgeEl);
       right.appendChild(deltaEl);
 
       row.appendChild(left);
@@ -1178,9 +1641,10 @@ function showRoundResultScreen() {
 
     const badge = document.createElement('div');
     badge.className = `reveal-card-status status-${item.role}`;
-    badge.textContent =
+    const roleText =
       item.role === WORD_ROLES.MINE ? '💣 地雷' :
       item.role === WORD_ROLES.FAVORITE ? '💖 好き' : '⚪ 普通';
+    badge.textContent = item.openedTurn ? `${roleText} (T${item.openedTurn}開放)` : `${roleText} (未開放)`;
 
     const title = document.createElement('div');
     title.className = 'reveal-card-word';
@@ -1206,6 +1670,14 @@ function showRoundResultScreen() {
     card.appendChild(badge);
     card.appendChild(title);
     card.appendChild(pickersWrap);
+
+    if (item.reason) {
+      const reasonBox = document.createElement('div');
+      reasonBox.className = 'reveal-host-reason';
+      reasonBox.textContent = `👑 主役の理由: 「${item.reason}」`;
+      card.appendChild(reasonBox);
+    }
+
     resultBreakdownGrid.appendChild(card);
   });
 
@@ -1238,7 +1710,9 @@ function onFinalRevealStartClient(payload) {
 function onBackToLobbyClient() {
   isReady = false;
   currentRoundInfo = null;
-  currentResultPayload = null;
+  currentTurnRevealPayload = null;
+  currentRoundResultPayload = null;
+  openedCardsMap = {};
   if (mineRevealManager) mineRevealManager.cleanup();
   if (finalRevealManager) finalRevealManager.cleanup();
 
@@ -1292,8 +1766,9 @@ btnCreateRoom.addEventListener('click', async () => {
       if (screens.lobby.classList.contains('active')) {
         renderLobbyPlayers(hostPeer.getAllPlayersList());
       } else if (screens.playing.classList.contains('active') && currentRoundInfo) {
-        hostPeer.broadcastSubmissionStatus(currentRoundInfo.roundHostId, hostSubmittedThisRound);
-        renderSubmissionStatusList(hostPeer.getSubmissionStatusList(currentRoundInfo.roundHostId, hostSubmittedThisRound));
+        const isFirstTurn = hostTurnNumber === 1;
+        hostPeer.broadcastSubmissionStatus(currentRoundInfo.roundHostId, hostSubmittedThisRound, isFirstTurn);
+        renderSubmissionStatusList(hostPeer.getSubmissionStatusList(currentRoundInfo.roundHostId, hostSubmittedThisRound, isFirstTurn));
         checkAndProceedToReveal(false);
       }
     },
@@ -1303,23 +1778,28 @@ btnCreateRoom.addEventListener('click', async () => {
     onActionSubmit: (_peerId, pName) => {
       showToast(`${pName} さんが提出しました`, 'info', 1800);
       if (currentRoundInfo) {
-        hostPeer.broadcastSubmissionStatus(currentRoundInfo.roundHostId, hostSubmittedThisRound);
-        renderSubmissionStatusList(hostPeer.getSubmissionStatusList(currentRoundInfo.roundHostId, hostSubmittedThisRound));
+        const isFirstTurn = hostTurnNumber === 1;
+        hostPeer.broadcastSubmissionStatus(currentRoundInfo.roundHostId, hostSubmittedThisRound, isFirstTurn);
+        renderSubmissionStatusList(hostPeer.getSubmissionStatusList(currentRoundInfo.roundHostId, hostSubmittedThisRound, isFirstTurn));
         checkAndProceedToReveal(false);
       }
     },
     onPlayerUnsubmit: (_peerId, pName) => {
       showToast(`${pName} さんが再編集に戻りました`, 'info', 1800);
       if (currentRoundInfo) {
-        hostPeer.broadcastSubmissionStatus(currentRoundInfo.roundHostId, hostSubmittedThisRound);
-        renderSubmissionStatusList(hostPeer.getSubmissionStatusList(currentRoundInfo.roundHostId, hostSubmittedThisRound));
+        const isFirstTurn = hostTurnNumber === 1;
+        hostPeer.broadcastSubmissionStatus(currentRoundInfo.roundHostId, hostSubmittedThisRound, isFirstTurn);
+        renderSubmissionStatusList(hostPeer.getSubmissionStatusList(currentRoundInfo.roundHostId, hostSubmittedThisRound, isFirstTurn));
       }
     },
     onRevealCard: (payload) => {
       if (mineRevealManager) mineRevealManager.syncStepFromRemote(payload);
     },
     onRevealFinish: () => {
-      showRoundResultScreen();
+      onRevealAdvanceHost();
+    },
+    onLiveReaction: (payload) => {
+      spawnFloatingReaction(payload);
     },
     onError: (err) => {
       showToast(`通信エラー: ${err.message || err}`, 'error');
@@ -1380,11 +1860,14 @@ btnJoinRoom.addEventListener('click', async () => {
       showScreen('lobby');
       showToast('ルームに参加しました！', 'success');
     },
-    onLobbyStateUpdate: (players) => {
-      renderLobbyPlayers(players);
+    onLobbyStateUpdate: (players, gameMode) => {
+      renderLobbyPlayers(players, gameMode);
     },
     onRoundStart: (roundInfo) => {
       onRoundStartClient(roundInfo);
+    },
+    onTurnStart: (turnPayload) => {
+      onTurnStartClient(turnPayload);
     },
     onSubmissionStatusUpdate: (statusList) => {
       renderSubmissionStatusList(statusList);
@@ -1397,6 +1880,9 @@ btnJoinRoom.addEventListener('click', async () => {
     },
     onRevealFinish: () => {
       showRoundResultScreen();
+    },
+    onRoundResultShow: (roundResultPayload) => {
+      onRoundResultShowClient(roundResultPayload);
     },
     onFinalRevealStart: (payload) => {
       onFinalRevealStartClient(payload);
@@ -1417,6 +1903,9 @@ btnJoinRoom.addEventListener('click', async () => {
     },
     onSkipRound: (payload) => {
       showToast(payload?.message || 'ラウンドがスキップされました', 'warning');
+    },
+    onLiveReaction: (payload) => {
+      spawnFloatingReaction(payload);
     },
     onError: (err) => {
       showToast(`接続エラー: ${err.message || err}`, 'error');
@@ -1577,16 +2066,24 @@ btnSubmitAction.addEventListener('click', () => {
       showToast(valRes.reason, 'warning');
       return;
     }
-    actionPayload = { role: 'host', assignments: [...hostAssignments] };
+    actionPayload = {
+      role: 'host',
+      assignments: [...hostAssignments],
+      reasons: hostReasons.map((r) => (r || '').trim().slice(0, MAX_REASON_LENGTH))
+    };
   } else {
     if (guesserSelectedIndex === null) {
       showToast('ワードを1つ選んでください', 'warning');
       return;
     }
+    const comment = inputGuesserComment
+      ? inputGuesserComment.value.trim().slice(0, MAX_COMMENT_LENGTH)
+      : '';
     actionPayload = {
       role: 'guesser',
       itemIndex: guesserSelectedIndex,
-      isBoost: guesserIsBoost
+      isBoost: guesserIsBoost,
+      comment
     };
   }
 
@@ -1600,10 +2097,11 @@ btnSubmitAction.addEventListener('click', () => {
   updateSubmitControlsUI();
 
   if (currentRole === 'host') {
+    const isFirstTurn = hostTurnNumber === 1;
     hostSubmittedThisRound = true;
     hostActionThisRound = actionPayload;
-    hostPeer.broadcastSubmissionStatus(currentRoundInfo.roundHostId, true);
-    renderSubmissionStatusList(hostPeer.getSubmissionStatusList(currentRoundInfo.roundHostId, true));
+    hostPeer.broadcastSubmissionStatus(currentRoundInfo.roundHostId, true, isFirstTurn);
+    renderSubmissionStatusList(hostPeer.getSubmissionStatusList(currentRoundInfo.roundHostId, true, isFirstTurn));
     checkAndProceedToReveal(false);
   } else {
     guestPeer.submitAction(actionPayload);
@@ -1612,6 +2110,7 @@ btnSubmitAction.addEventListener('click', () => {
 
 btnEditAgainAction.addEventListener('click', () => {
   if (!currentRoundInfo || !isMyActionSubmitted) return;
+  if (currentRoundInfo.roundHostId === myPeerId && currentTurnNumber > 1) return;
   isMyActionSubmitted = false;
   const isRoundHost = currentRoundInfo.roundHostId === myPeerId;
   if (isRoundHost) {
@@ -1623,10 +2122,11 @@ btnEditAgainAction.addEventListener('click', () => {
   updateSubmitControlsUI();
 
   if (currentRole === 'host') {
+    const isFirstTurn = hostTurnNumber === 1;
     hostSubmittedThisRound = false;
     hostActionThisRound = null;
-    hostPeer.broadcastSubmissionStatus(currentRoundInfo.roundHostId, false);
-    renderSubmissionStatusList(hostPeer.getSubmissionStatusList(currentRoundInfo.roundHostId, false));
+    hostPeer.broadcastSubmissionStatus(currentRoundInfo.roundHostId, false, isFirstTurn);
+    renderSubmissionStatusList(hostPeer.getSubmissionStatusList(currentRoundInfo.roundHostId, false, isFirstTurn));
   } else {
     guestPeer.cancelSubmission();
   }
@@ -1689,6 +2189,18 @@ btnNextAction.addEventListener('click', () => {
   }
 });
 
+[btnModeSurvival, btnModeQuick, btnModeHunter].forEach((btn) => {
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    if (currentRole !== 'host' || !hostPeer) return;
+    const mode = btn.dataset.mode;
+    if (!GAME_MODE_META[mode]) return;
+    hostPeer.setGameMode(mode);
+    renderGameModeUI(mode);
+    showToast(`ルールを「${GAME_MODE_META[mode].name}」に変更しました`, 'info', 2200);
+  });
+});
+
 // ==================================================
 // 初期化
 // ==================================================
@@ -1696,6 +2208,7 @@ btnNextAction.addEventListener('click', () => {
 (function init() {
   loadRandomExample();
   setImageModeUI('text');
+  renderReactionDock();
 
   const params = new URLSearchParams(window.location.search);
   const roomParam = params.get('room');

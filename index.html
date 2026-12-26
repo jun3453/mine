@@ -38,8 +38,9 @@
         <div class="hero-badge">⚠️ P2P オンライン心理戦パーティー</div>
         <h2 class="hero-title">地雷を避けて、<span class="text-fav">好きなワード</span>を射抜け！</h2>
         <p class="hero-desc">
-          主役が仕掛けた<strong>💣 地雷ワード（個数非公開）</strong>を踏めば即爆発！
-          自信があるなら<strong>🔥 好きな奴倍率ボタン</strong>で一発逆転を狙え！（外すと大惨事…）
+          主役が仕掛けた<strong>💣 地雷ワード（個数非公開）</strong>を避けろ！
+          選ばれたワードだけが開き、<strong>地雷がなければ同じお題で続行！</strong>
+          地雷を踏むか、地雷だけが残るまで続くサバイバル心理戦！
         </p>
         <div class="rule-quick-grid">
           <div class="rule-pill"><span>💖 好き</span><strong>+20 / 🔥+50</strong></div>
@@ -104,6 +105,39 @@
           <span id="lobby-ready-summary" class="badge badge-info">全員Readyで開始</span>
         </div>
         <div id="lobby-player-list" class="player-list"></div>
+      </div>
+
+      <!-- ゲームモード選択カード -->
+      <div class="card lobby-mode-card" id="lobby-mode-card">
+        <div class="card-title">
+          <span>⚙️ ゲームルール（モード）設定</span>
+          <span id="lobby-mode-role-badge" class="badge badge-info">👑 ホストが選択可能</span>
+        </div>
+        <div class="mode-selector-grid">
+          <button type="button" id="btn-mode-survival" class="mode-option-card is-selected" data-mode="survival">
+            <span class="mode-option-icon">💣</span>
+            <span class="mode-option-name">サバイバル</span>
+            <span class="mode-option-tag">デフォルト</span>
+          </button>
+          <button type="button" id="btn-mode-quick" class="mode-option-card" data-mode="quick">
+            <span class="mode-option-icon">⚡</span>
+            <span class="mode-option-name">高速モード</span>
+            <span class="mode-option-tag">1ターン勝負</span>
+          </button>
+          <button type="button" id="btn-mode-hunter" class="mode-option-card" data-mode="hunter">
+            <span class="mode-option-icon">🎯</span>
+            <span class="mode-option-name">地雷当て</span>
+            <span class="mode-option-tag">逆転ルール</span>
+          </button>
+        </div>
+        <p id="lobby-mode-desc" class="hint-text lobby-mode-desc">
+          選ばれたワードだけ開く！地雷が出なければ同じお題で続行し、地雷だけ残れば完全クリア！
+        </p>
+        <div id="lobby-mode-payout-preview" class="lobby-mode-payout-preview">
+          <span>💖好き: +20 / 🔥+50</span>
+          <span>⚪普通: +10 / 🔥0</span>
+          <span>💣地雷: -20 / 🔥-60</span>
+        </div>
       </div>
 
       <!-- お題作成 & Readyカード -->
@@ -225,7 +259,11 @@
     <main id="screen-playing" class="screen">
       <div class="game-header">
         <div class="round-info-bar">
-          <span id="playing-round-badge" class="round-counter-badge">ROUND 1 / 3</span>
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span id="playing-round-badge" class="round-counter-badge">ROUND 1 / 3</span>
+            <span id="playing-turn-badge" class="turn-counter-badge">TURN 1</span>
+            <span id="playing-mode-badge" class="mode-counter-badge">💣 サバイバル</span>
+          </div>
           <span id="playing-host-badge" class="round-host-badge">👑 主役: たろう</span>
         </div>
 
@@ -283,6 +321,10 @@
           🎯 地雷を避けてワードを<strong>1つだけ</strong>選んでください（地雷の数は秘密です！）
         </div>
         <div id="guesser-word-grid" class="word-selection-grid"></div>
+        <div class="guesser-comment-box">
+          <label for="input-guesser-comment" class="guesser-comment-label">💬 一言コメント・フラグ発言 <span class="badge-optional">任意・30文字</span></label>
+          <input type="text" id="input-guesser-comment" maxlength="30" placeholder="例: これ地雷なわけない / +50点いただき！">
+        </div>
       </section>
 
       <!-- 決定・送信コントロール -->
@@ -335,7 +377,11 @@
       <div id="reveal-stage-container" class="reveal-stage-container">
         <div class="reveal-header-card">
           <div class="reveal-header-topbar">
-            <span id="reveal-round-badge" class="round-counter-badge">ROUND 1 / 3</span>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span id="reveal-round-badge" class="round-counter-badge">ROUND 1 / 3</span>
+              <span id="reveal-turn-badge" class="turn-counter-badge">TURN 1</span>
+              <span id="reveal-mode-badge" class="mode-counter-badge">💣 サバイバル</span>
+            </div>
           </div>
 
           <div class="reveal-host-hero">
@@ -398,12 +444,15 @@
         <!-- 完了後の進むボタン -->
         <div id="reveal-finished-action-card" class="reveal-finished-card" style="display: none;">
           <div class="finished-announcement">
-            <div class="finished-icon">🎉</div>
-            <div class="finished-text">すべてのワードがオープンしました！</div>
+            <div class="finished-icon" id="reveal-finished-icon">🎉</div>
+            <div class="finished-text" id="reveal-finished-text">このターンの結果が出揃いました！</div>
           </div>
           <button id="btn-reveal-go-result" class="btn btn-success btn-block btn-lg btn-pulse" type="button">
-            📊 ラウンド結果を見る ➔
+            📊 次へ進む ➔
           </button>
+          <p id="reveal-finished-guest-wait" class="hint-text" style="display: none; margin-top: 8px;">
+            ⏳ 主役・ホストが次へ進むのを待っています...
+          </p>
         </div>
       </div>
 
@@ -526,6 +575,10 @@
       <canvas id="final-confetti-canvas" class="reveal-confetti-canvas"></canvas>
     </main>
   </div>
+
+  <!-- ライブリアクション浮遊レイヤー & 発表画面用ドック -->
+  <div id="reaction-stage" class="reaction-stage" aria-hidden="true"></div>
+  <div id="reaction-dock" class="reaction-dock" style="display: none;"></div>
 
   <!-- トースト通知コンテナ -->
   <div id="toast-container"></div>

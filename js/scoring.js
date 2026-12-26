@@ -2,7 +2,13 @@
  * mine スコアリング・バリデーション・特別賞算出ロジック
  */
 
-import { WORD_ROLES, SCORING_RULES } from './config.js';
+import {
+  WORD_ROLES,
+  GAME_MODES,
+  SCORING_RULES_BY_MODE,
+  MAX_COMMENT_LENGTH,
+  MAX_REASON_LENGTH
+} from './config.js';
 
 /**
  * 主役のワード設定（assignments配列）を検証する
@@ -74,7 +80,7 @@ export function validateHostAssignments(itemCount, assignments) {
  * @param {{ itemIndex: number, isBoost: boolean } | null | undefined} guess
  * @param {string[]} hostAssignments
  */
-export function evaluateGuess(guess, hostAssignments) {
+export function evaluateGuess(guess, hostAssignments, gameMode = GAME_MODES.SURVIVAL) {
   if (
     !guess ||
     typeof guess.itemIndex !== 'number' ||
@@ -89,6 +95,8 @@ export function evaluateGuess(guess, hostAssignments) {
       isBoost: false,
       isMineHit: false,
       isFavoriteHit: false,
+      isDangerHit: false,
+      isJackpotHit: false,
       isMiss: false,
       badgeText: '未提出',
       shortText: '未選択 (0点)'
@@ -102,33 +110,57 @@ export function evaluateGuess(guess, hostAssignments) {
       ? rawRole
       : WORD_ROLES.NORMAL;
 
-  const table = isBoost ? SCORING_RULES.boost : SCORING_RULES.normal;
+  const modeRules = SCORING_RULES_BY_MODE[gameMode] || SCORING_RULES_BY_MODE[GAME_MODES.SURVIVAL];
+  const table = isBoost ? modeRules.boost : modeRules.normal;
   const score = table[role];
   const outcome = `${isBoost ? 'boost' : 'normal'}_${role}`;
 
   let badgeText = '';
   let shortText = '';
 
-  if (outcome === 'boost_favorite') {
-    badgeText = '🔥 大当たり！';
-    shortText = `好き×倍率 (+${score}点)`;
-  } else if (outcome === 'boost_normal') {
-    badgeText = '💨 空振り';
-    shortText = `普通×倍率 (0点)`;
-  } else if (outcome === 'boost_mine') {
-    badgeText = '☠️ 特大爆発 LOSE';
-    shortText = `地雷×倍率 (${score}点)`;
-  } else if (outcome === 'normal_favorite') {
-    badgeText = '💖 好き的中！';
-    shortText = `好き (+${score}点)`;
-  } else if (outcome === 'normal_normal') {
-    badgeText = '✅ セーフ';
-    shortText = `普通 (+${score}点)`;
+  if (gameMode === GAME_MODES.HUNTER) {
+    if (outcome === 'boost_mine') {
+      badgeText = '🔥 地雷大当たり！';
+      shortText = `地雷×倍率 (+${score}点)`;
+    } else if (outcome === 'normal_mine') {
+      badgeText = '🎯 地雷的中！';
+      shortText = `地雷 (+${score}点)`;
+    } else if (outcome === 'boost_normal') {
+      badgeText = '💨 倍率空振り';
+      shortText = `普通×倍率 (${score}点)`;
+    } else if (outcome === 'normal_normal') {
+      badgeText = '💨 ハズレ';
+      shortText = '普通 (0点)';
+    } else if (outcome === 'normal_favorite') {
+      badgeText = '💔 逆地雷 LOSE';
+      shortText = `好き (${score}点)`;
+    } else {
+      badgeText = '☠️ 逆大爆発 LOSE';
+      shortText = `好き×倍率 (${score}点)`;
+    }
   } else {
-    badgeText = '💣 地雷爆発 LOSE';
-    shortText = `地雷 (${score}点)`;
+    if (outcome === 'boost_favorite') {
+      badgeText = '🔥 大当たり！';
+      shortText = `好き×倍率 (+${score}点)`;
+    } else if (outcome === 'boost_normal') {
+      badgeText = '💨 空振り';
+      shortText = '普通×倍率 (0点)';
+    } else if (outcome === 'boost_mine') {
+      badgeText = '☠️ 特大爆発 LOSE';
+      shortText = `地雷×倍率 (${score}点)`;
+    } else if (outcome === 'normal_favorite') {
+      badgeText = '💖 好き的中！';
+      shortText = `好き (+${score}点)`;
+    } else if (outcome === 'normal_normal') {
+      badgeText = '✅ セーフ';
+      shortText = `普通 (+${score}点)`;
+    } else {
+      badgeText = '💣 地雷爆発 LOSE';
+      shortText = `地雷 (${score}点)`;
+    }
   }
 
+  const isHunter = gameMode === GAME_MODES.HUNTER;
   return {
     outcome,
     score,
@@ -136,6 +168,8 @@ export function evaluateGuess(guess, hostAssignments) {
     isBoost,
     isMineHit: role === WORD_ROLES.MINE,
     isFavoriteHit: role === WORD_ROLES.FAVORITE,
+    isDangerHit: isHunter ? role === WORD_ROLES.FAVORITE : role === WORD_ROLES.MINE,
+    isJackpotHit: isHunter ? role === WORD_ROLES.MINE : role === WORD_ROLES.FAVORITE,
     isMiss: outcome === 'boost_normal',
     badgeText,
     shortText
@@ -204,6 +238,194 @@ export function calculateRoundResults(items, hostAssignments, guessersList) {
   return {
     playerResults,
     itemBreakdown
+  };
+}
+
+/**
+ * マルチターン制：1ターン分の採点・オープン対象・継続/終了判定を行う
+ *
+ * @param {string[]} items
+ * @param {string[]} hostAssignments
+ * @param {number[]} openedIndices 前ターンまでに既に開いているインデックス
+ * @param {Array<{ peerId: string, playerName: string, action: { itemIndex: number, isBoost: boolean } | null }>} guessersList
+ */
+export function evaluateTurn(
+  items,
+  hostAssignments,
+  openedIndices = [],
+  guessersList = [],
+  gameMode = GAME_MODES.SURVIVAL,
+  hostReasons = []
+) {
+  const openedSet = new Set(openedIndices);
+  const pickedSet = new Set();
+  const pickersByIndex = new Map();
+  const turnPlayerResults = [];
+
+  for (const g of guessersList) {
+    const rawAction = g.action;
+    const isAlreadyOpened =
+      rawAction &&
+      typeof rawAction.itemIndex === 'number' &&
+      openedSet.has(rawAction.itemIndex);
+
+    const effectiveAction = isAlreadyOpened ? null : rawAction;
+    const evalRes = evaluateGuess(effectiveAction, hostAssignments, gameMode);
+    const chosenIndex =
+      effectiveAction &&
+      typeof effectiveAction.itemIndex === 'number' &&
+      Number.isInteger(effectiveAction.itemIndex) &&
+      effectiveAction.itemIndex >= 0 &&
+      effectiveAction.itemIndex < items.length
+        ? effectiveAction.itemIndex
+        : null;
+
+    const comment =
+      effectiveAction && typeof effectiveAction.comment === 'string'
+        ? effectiveAction.comment.trim().slice(0, MAX_COMMENT_LENGTH)
+        : '';
+
+    const record = {
+      peerId: g.peerId,
+      playerName: g.playerName,
+      itemIndex: chosenIndex,
+      chosenWord: chosenIndex !== null ? items[chosenIndex] : '（未選択）',
+      isBoost: evalRes.isBoost,
+      comment,
+      role: evalRes.role,
+      outcome: evalRes.outcome,
+      score: evalRes.score,
+      isMineHit: evalRes.isMineHit,
+      isFavoriteHit: evalRes.isFavoriteHit,
+      isDangerHit: evalRes.isDangerHit,
+      isJackpotHit: evalRes.isJackpotHit,
+      isMiss: evalRes.isMiss,
+      badgeText: evalRes.badgeText,
+      shortText: evalRes.shortText
+    };
+    turnPlayerResults.push(record);
+
+    if (chosenIndex !== null) {
+      pickedSet.add(chosenIndex);
+      if (!pickersByIndex.has(chosenIndex)) {
+        pickersByIndex.set(chosenIndex, []);
+      }
+      pickersByIndex.get(chosenIndex).push({
+        peerId: g.peerId,
+        playerName: g.playerName,
+        isBoost: evalRes.isBoost,
+        comment,
+        score: evalRes.score,
+        outcome: evalRes.outcome,
+        badgeText: evalRes.badgeText
+      });
+    }
+  }
+
+  const pickedIndicesThisTurn = Array.from(pickedSet).sort((a, b) => a - b);
+  const nextOpenedSet = new Set([...openedSet, ...pickedSet]);
+  const nextOpenedIndices = Array.from(nextOpenedSet).sort((a, b) => a - b);
+
+  const isSingleTurnMode = gameMode === GAME_MODES.QUICK || gameMode === GAME_MODES.HUNTER;
+  const hitMineThisTurn = pickedIndicesThisTurn.some((idx) => hostAssignments[idx] === WORD_ROLES.MINE);
+  const remainingUnopenedIndices = items
+    .map((_, idx) => idx)
+    .filter((idx) => !nextOpenedSet.has(idx));
+
+  const onlyMinesLeft =
+    remainingUnopenedIndices.length > 0 &&
+    remainingUnopenedIndices.every((idx) => hostAssignments[idx] === WORD_ROLES.MINE);
+
+  let endReason = null;
+  if (gameMode === GAME_MODES.HUNTER) {
+    endReason = 'hunter_end';
+  } else if (gameMode === GAME_MODES.QUICK) {
+    endReason = 'quick_end';
+  } else if (hitMineThisTurn) {
+    endReason = 'mine_hit';
+  } else if (onlyMinesLeft || remainingUnopenedIndices.length === 0) {
+    endReason = 'only_mines_left';
+  } else if (guessersList.length === 0) {
+    endReason = 'solo_end';
+  }
+
+  const turnItems = items.map((text, itemIndex) => {
+    const actualRole =
+      hostAssignments[itemIndex] === WORD_ROLES.MINE || hostAssignments[itemIndex] === WORD_ROLES.FAVORITE
+        ? hostAssignments[itemIndex]
+        : WORD_ROLES.NORMAL;
+    const rawReason =
+      Array.isArray(hostReasons) && typeof hostReasons[itemIndex] === 'string'
+        ? hostReasons[itemIndex].trim().slice(0, MAX_REASON_LENGTH)
+        : '';
+    const itemReason =
+      actualRole === WORD_ROLES.MINE || actualRole === WORD_ROLES.FAVORITE ? rawReason : '';
+
+    if (openedSet.has(itemIndex)) {
+      return {
+        itemIndex,
+        text,
+        status: 'already_opened',
+        role: actualRole,
+        reason: itemReason,
+        pickers: []
+      };
+    }
+
+    if (pickedSet.has(itemIndex)) {
+      return {
+        itemIndex,
+        text,
+        status: 'picked_this_turn',
+        role: actualRole,
+        reason: itemReason,
+        pickers: pickersByIndex.get(itemIndex) || []
+      };
+    }
+
+    if (isSingleTurnMode) {
+      return {
+        itemIndex,
+        text,
+        status: 'unpicked_reveal',
+        role: actualRole,
+        reason: itemReason,
+        pickers: []
+      };
+    }
+
+    return {
+      itemIndex,
+      text,
+      status: 'unpicked_locked',
+      role: null,
+      reason: null,
+      pickers: []
+    };
+  });
+
+  const unpickedIndices = items
+    .map((_, idx) => idx)
+    .filter((idx) => !pickedSet.has(idx) && !openedSet.has(idx));
+
+  const revealOrderIndices = isSingleTurnMode
+    ? [...pickedIndicesThisTurn, ...unpickedIndices]
+    : [...pickedIndicesThisTurn];
+
+  turnPlayerResults.sort((a, b) => b.score - a.score);
+
+  return {
+    gameMode,
+    turnPlayerResults,
+    turnItems,
+    pickedIndicesThisTurn,
+    revealOrderIndices,
+    nextOpenedIndices,
+    remainingUnopenedCount: remainingUnopenedIndices.length,
+    hitMineThisTurn,
+    onlyMinesLeft,
+    endReason,
+    shouldEndRound: endReason !== null
   };
 }
 
@@ -317,8 +539,24 @@ export function calculateSpecialAwards(playerStatsList) {
       icon: '💨',
       title: '空振り王',
       winners,
-      detail: `倍率ONからの「普通」空振りを ${maxMisses} 回記録！`,
+      detail: `倍率ONからの空振りを ${maxMisses} 回記録！`,
       accent: 'muted'
+    });
+  }
+
+  // 7. 地雷スナイパー賞 (地雷当てモードでの的中最多)
+  const maxHunterHits = Math.max(...playerStatsList.map((p) => p.hunterHits || 0));
+  if (maxHunterHits > 0) {
+    const winners = playerStatsList
+      .filter((p) => (p.hunterHits || 0) === maxHunterHits)
+      .map((p) => p.playerName);
+    awards.push({
+      id: 'mine-sniper',
+      icon: '🎯',
+      title: '地雷スナイパー賞',
+      winners,
+      detail: `地雷当てモードで ${maxHunterHits} 回地雷を撃ち抜いた！`,
+      accent: 'gold'
     });
   }
 

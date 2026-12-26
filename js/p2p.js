@@ -7,17 +7,20 @@ export const PACKET_TYPES = {
   LOBBY_STATE: 'LOBBY_STATE',
   PLAYER_READY: 'PLAYER_READY',
   START_ROUND: 'START_ROUND',
+  START_TURN: 'START_TURN',
   SUBMIT_ACTION: 'SUBMIT_ACTION',
   CANCEL_SUBMISSION: 'CANCEL_SUBMISSION',
   SUBMISSION_STATUS: 'SUBMISSION_STATUS',
   START_REVEAL: 'START_REVEAL',
   REVEAL_CARD: 'REVEAL_CARD',
   REVEAL_FINISH: 'REVEAL_FINISH',
+  SHOW_ROUND_RESULT: 'SHOW_ROUND_RESULT',
   START_FINAL_REVEAL: 'START_FINAL_REVEAL',
   FINAL_REVEAL_STEP: 'FINAL_REVEAL_STEP',
   BACK_TO_LOBBY: 'BACK_TO_LOBBY',
   KICK_PLAYER: 'KICK_PLAYER',
-  SKIP_ROUND: 'SKIP_ROUND'
+  SKIP_ROUND: 'SKIP_ROUND',
+  LIVE_REACTION: 'LIVE_REACTION'
 };
 
 export function createEmptyStats() {
@@ -27,6 +30,8 @@ export function createEmptyStats() {
     boostFavoriteHits: 0,
     favoriteHits: 0,
     boostNormalMisses: 0,
+    hunterHits: 0,
+    boostHunterHits: 0,
     roundsGuessed: 0
   };
 }
@@ -56,6 +61,7 @@ export class HostPeerManager {
     onPlayerUnsubmit,
     onRevealCard,
     onRevealFinish,
+    onLiveReaction,
     onError
   }) {
     this.onReady = onReady;
@@ -66,6 +72,7 @@ export class HostPeerManager {
     this.onPlayerUnsubmit = onPlayerUnsubmit;
     this.onRevealCard = onRevealCard;
     this.onRevealFinish = onRevealFinish;
+    this.onLiveReaction = onLiveReaction;
     this.onError = onError;
 
     this.peer = null;
@@ -75,6 +82,7 @@ export class HostPeerManager {
     this.myThemeData = null; // { theme, items, imageMode, searchPrefix, itemImages }
     this.myCumulativeScore = 0;
     this.myStats = createEmptyStats();
+    this.gameMode = 'survival';
 
     // Map<peerId, { name, conn, isReady, themeData, submitted, action, cumulativeScore, stats }>
     this.players = new Map();
@@ -196,31 +204,40 @@ export class HostPeerManager {
       }
 
       case PACKET_TYPES.REVEAL_FINISH: {
-        this.broadcast(PACKET_TYPES.REVEAL_FINISH, null);
         if (this.onRevealFinish) this.onRevealFinish();
+        break;
+      }
+
+      case PACKET_TYPES.LIVE_REACTION: {
+        if (packet.payload) {
+          this.broadcastExcept(peerId, PACKET_TYPES.LIVE_REACTION, packet.payload);
+          if (this.onLiveReaction) this.onLiveReaction(packet.payload);
+        }
         break;
       }
     }
   }
 
-  getSubmissionStatusList(roundHostId, hostSubmitted) {
+  getSubmissionStatusList(roundHostId, hostSubmitted, isFirstTurn = true) {
+    const isRoomHostRoundHost = this.myPeerId === roundHostId;
     const list = [
       {
         id: this.myPeerId,
         name: this.myPlayerName,
-        submitted: Boolean(hostSubmitted),
-        isRoundHost: this.myPeerId === roundHostId,
+        submitted: isRoomHostRoundHost && !isFirstTurn ? true : Boolean(hostSubmitted),
+        isRoundHost: isRoomHostRoundHost,
         isHost: true,
         isDisconnected: false
       }
     ];
     for (const [peerId, p] of this.players.entries()) {
       const isDisconnected = Boolean(p.conn && !p.conn.open);
+      const isRH = peerId === roundHostId;
       list.push({
         id: peerId,
         name: p.name,
-        submitted: Boolean(p.submitted),
-        isRoundHost: peerId === roundHostId,
+        submitted: isRH && !isFirstTurn ? true : Boolean(p.submitted),
+        isRoundHost: isRH,
         isHost: false,
         isDisconnected
       });
@@ -228,8 +245,8 @@ export class HostPeerManager {
     return list;
   }
 
-  broadcastSubmissionStatus(roundHostId, hostSubmitted) {
-    const list = this.getSubmissionStatusList(roundHostId, hostSubmitted);
+  broadcastSubmissionStatus(roundHostId, hostSubmitted, isFirstTurn = true) {
+    const list = this.getSubmissionStatusList(roundHostId, hostSubmitted, isFirstTurn);
     this.broadcast(PACKET_TYPES.SUBMISSION_STATUS, { statusList: list });
     return list;
   }
@@ -290,9 +307,14 @@ export class HostPeerManager {
     return themes;
   }
 
+  setGameMode(mode) {
+    this.gameMode = mode || 'survival';
+    this.broadcastLobbyState();
+  }
+
   broadcastLobbyState() {
     const list = this.getAllPlayersList();
-    this.broadcast(PACKET_TYPES.LOBBY_STATE, { players: list });
+    this.broadcast(PACKET_TYPES.LOBBY_STATE, { players: list, gameMode: this.gameMode });
   }
 
   broadcast(type, payload = null) {
@@ -308,12 +330,42 @@ export class HostPeerManager {
     }
   }
 
+  broadcastExcept(excludePeerId, type, payload = null) {
+    const packet = JSON.stringify({ type, payload });
+    for (const [peerId, player] of this.players.entries()) {
+      if (peerId === excludePeerId) continue;
+      if (player.conn && player.conn.open) {
+        try {
+          player.conn.send(packet);
+        } catch (e) {
+          console.warn(`[Host] 中継送信失敗 (${peerId}):`, e);
+        }
+      }
+    }
+  }
+
+  sendLiveReaction(payload) {
+    this.broadcast(PACKET_TYPES.LIVE_REACTION, payload);
+  }
+
   startRound(roundInfo) {
     for (const player of this.players.values()) {
       player.submitted = false;
       player.action = null;
     }
     this.broadcast(PACKET_TYPES.START_ROUND, roundInfo);
+  }
+
+  startTurn(turnPayload) {
+    for (const player of this.players.values()) {
+      player.submitted = false;
+      player.action = null;
+    }
+    this.broadcast(PACKET_TYPES.START_TURN, turnPayload);
+  }
+
+  showRoundResult(roundResultPayload) {
+    this.broadcast(PACKET_TYPES.SHOW_ROUND_RESULT, roundResultPayload);
   }
 
   startReveal(resultPayload) {
@@ -387,11 +439,17 @@ export class HostPeerManager {
     this.broadcast(PACKET_TYPES.SKIP_ROUND, payload);
   }
 
-  areAllSubmissionsReceived(hostSubmitted) {
-    if (!hostSubmitted) return false;
+  areAllSubmissionsReceived(hostSubmitted, roundHostId = null, isFirstTurn = true) {
+    const isRoomHostRoundHost = this.myPeerId === roundHostId;
+    if (isFirstTurn || !isRoomHostRoundHost) {
+      if (!hostSubmitted) return false;
+    }
     for (const [peerId, p] of this.players.entries()) {
       if (p.conn && !p.conn.open) {
         console.warn(`[Host] プレイヤー ${p.name} (${peerId}) は切断中のため提出チェック対象外`);
+        continue;
+      }
+      if (!isFirstTurn && peerId === roundHostId) {
         continue;
       }
       if (!p.submitted) return false;
@@ -417,31 +475,37 @@ export class GuestPeerManager {
     onConnected,
     onLobbyStateUpdate,
     onRoundStart,
+    onTurnStart,
     onSubmissionStatusUpdate,
     onRevealStart,
     onRevealCard,
     onRevealFinish,
+    onRoundResultShow,
     onFinalRevealStart,
     onFinalRevealStep,
     onBackToLobby,
     onHostDisconnected,
     onKicked,
     onSkipRound,
+    onLiveReaction,
     onError
   }) {
     this.onConnected = onConnected;
     this.onLobbyStateUpdate = onLobbyStateUpdate;
     this.onRoundStart = onRoundStart;
+    this.onTurnStart = onTurnStart;
     this.onSubmissionStatusUpdate = onSubmissionStatusUpdate;
     this.onRevealStart = onRevealStart;
     this.onRevealCard = onRevealCard;
     this.onRevealFinish = onRevealFinish;
+    this.onRoundResultShow = onRoundResultShow;
     this.onFinalRevealStart = onFinalRevealStart;
     this.onFinalRevealStep = onFinalRevealStep;
     this.onBackToLobby = onBackToLobby;
     this.onHostDisconnected = onHostDisconnected;
     this.onKicked = onKicked;
     this.onSkipRound = onSkipRound;
+    this.onLiveReaction = onLiveReaction;
     this.onError = onError;
 
     this.peer = null;
@@ -495,11 +559,15 @@ export class GuestPeerManager {
 
     switch (packet.type) {
       case PACKET_TYPES.LOBBY_STATE:
-        if (this.onLobbyStateUpdate) this.onLobbyStateUpdate(packet.payload.players);
+        if (this.onLobbyStateUpdate) this.onLobbyStateUpdate(packet.payload.players, packet.payload.gameMode);
         break;
 
       case PACKET_TYPES.START_ROUND:
         if (this.onRoundStart) this.onRoundStart(packet.payload);
+        break;
+
+      case PACKET_TYPES.START_TURN:
+        if (this.onTurnStart) this.onTurnStart(packet.payload);
         break;
 
       case PACKET_TYPES.SUBMISSION_STATUS:
@@ -516,6 +584,10 @@ export class GuestPeerManager {
 
       case PACKET_TYPES.REVEAL_FINISH:
         if (this.onRevealFinish) this.onRevealFinish();
+        break;
+
+      case PACKET_TYPES.SHOW_ROUND_RESULT:
+        if (this.onRoundResultShow) this.onRoundResultShow(packet.payload);
         break;
 
       case PACKET_TYPES.START_FINAL_REVEAL:
@@ -536,6 +608,10 @@ export class GuestPeerManager {
 
       case PACKET_TYPES.SKIP_ROUND:
         if (this.onSkipRound) this.onSkipRound(packet.payload);
+        break;
+
+      case PACKET_TYPES.LIVE_REACTION:
+        if (this.onLiveReaction && packet.payload) this.onLiveReaction(packet.payload);
         break;
     }
   }
@@ -574,6 +650,12 @@ export class GuestPeerManager {
   sendRevealFinish() {
     if (!this.conn || !this.conn.open) return false;
     this.send(PACKET_TYPES.REVEAL_FINISH, null);
+    return true;
+  }
+
+  sendLiveReaction(payload) {
+    if (!this.conn || !this.conn.open) return false;
+    this.send(PACKET_TYPES.LIVE_REACTION, payload);
     return true;
   }
 
